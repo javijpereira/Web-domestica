@@ -3,8 +3,8 @@ import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.7.1/fi
 import { doc, getDoc, setDoc } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 
 const $ = id => document.getElementById(id);
-const DEFAULTS = {eventsToday:true,eventsWeek:true,tasks:true,meals:true,work:true,family:true,shopping:true};
-const LABELS = {eventsToday:"Eventos de hoy",eventsWeek:"Eventos de esta semana",tasks:"Tareas pendientes",meals:"Comida de hoy",work:"Calendario laboral familiar",family:"Nuestra familia",shopping:"Compra pendiente"};
+const DEFAULTS = {eventsToday:true,eventsWeek:true,tasks:true,workNotes:true,meals:true,work:true,family:true,shopping:true};
+const LABELS = {eventsToday:"Eventos de hoy",eventsWeek:"Eventos de esta semana",tasks:"Tareas pendientes",workNotes:"Notas",meals:"Comida de hoy",work:"Calendario laboral familiar",family:"Nuestra familia",shopping:"Compra pendiente"};
 const DEFAULT_ORDER = Object.keys(DEFAULTS);
 let currentUid = null;
 let preferences = {theme:"light",sections:{...DEFAULTS},order:[...DEFAULT_ORDER]};
@@ -81,3 +81,4 @@ async function loadForUser(user){
 $("darkModeToggle")?.addEventListener("change",event=>{preferences.theme=event.target.checked?"dark":"light";applyTheme(preferences.theme);persist();});
 $("resetDashboardSettings")?.addEventListener("click",()=>{preferences.sections={...DEFAULTS};preferences.order=[...DEFAULT_ORDER];applyDashboard();persist();});
 onAuthStateChanged(auth, user=>{loadForUser(user).catch(err=>console.error("Error cargando preferencias personales",err));});
+
