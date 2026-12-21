@@ -126,6 +126,7 @@
     <div class="dashboard-card modern-card card-today" data-dashboard-section="eventsToday" data-dashboard-label="Eventos de hoy"><h3>📅 Eventos de hoy</h3><ul id="homeTodayEvents"></ul><p id="noTodayEventsMsg" class="hidden">❌ No hay eventos para hoy</p></div>
     <div class="dashboard-card modern-card card-week" data-dashboard-section="eventsWeek" data-dashboard-label="Eventos de esta semana"><h3>🗓 Eventos esta semana</h3><ul id="homeWeekEvents"></ul></div>
     <div class="dashboard-card modern-card card-tasks" data-dashboard-section="tasks" data-dashboard-label="Tareas pendientes"><h3>📝 Tareas pendientes</h3><ul id="homeTasks"></ul></div>
+    <div class="dashboard-card modern-card card-work-notes" data-dashboard-section="workNotes" data-dashboard-label="Notas"><h3>🗒️ Notas</h3><ul id="homeWorkNotes"><li class="hub-empty">No hay notas laborales próximas.</li></ul></div>
     <article class="hub-card hub-meals" data-dashboard-section="meals" data-dashboard-label="Comida de hoy"><div class="hub-card-title"><span class="hub-icon">🍽️</span><div><h3>En la mesa hoy</h3><p>Comida y cena</p></div></div><div id="todayMeals" class="hub-meal-list"><p class="hub-empty">Cargando menú…</p></div><button class="hub-link" data-open-screen="menuScreen">Ver menú semanal <span>→</span></button></article>
     <article class="hub-card hub-work" data-dashboard-section="work" data-dashboard-label="Calendario laboral familiar"><div class="hub-card-title"><span class="hub-icon">🗓️</span><div><h3>Jornada familiar</h3><p>Turnos de hoy por persona</p></div></div><div id="todayFamilyWork" class="hub-work-list"><p class="hub-empty">Cargando turnos…</p></div><button class="hub-link" data-open-screen="workCalendarScreen">Ver calendario laboral <span>→</span></button></article>
     <article class="hub-card hub-family" data-dashboard-section="family" data-dashboard-label="Nuestra familia"><div class="hub-card-title"><span class="hub-icon">👨‍👩‍👧‍👦</span><div><h3>Nuestra familia</h3><p>Perfiles y miembros</p></div></div><div id="dashboardFamilyProfiles" class="hub-family-list"></div><button class="hub-link" data-open-screen="familyScreen">Ver perfiles familiares <span>→</span></button></article>
@@ -149,6 +150,7 @@
         <label><input type="checkbox" data-dashboard-toggle="eventsToday" checked> Eventos de hoy</label>
         <label><input type="checkbox" data-dashboard-toggle="eventsWeek" checked> Eventos de esta semana</label>
         <label><input type="checkbox" data-dashboard-toggle="tasks" checked> Tareas pendientes</label>
+        <label><input type="checkbox" data-dashboard-toggle="workNotes" checked> Notas laborales</label>
         <label><input type="checkbox" data-dashboard-toggle="meals" checked> Comida de hoy</label>
         <label><input type="checkbox" data-dashboard-toggle="work" checked> Calendario laboral familiar</label>
         <label><input type="checkbox" data-dashboard-toggle="family" checked> Perfiles familiares</label>
@@ -213,29 +215,46 @@
   <!-- LISTAS -->
   <div id="listsView">
     <div id="listsContainer"></div>
+    <section class="shopping-archive-section">
+      <div class="shopping-archive-heading"><div><h3>Listas guardadas</h3><p>Guarda tus compras habituales para reutilizarlas cuando quieras.</p></div><span aria-hidden="true">🗂️</span></div>
+      <div id="shoppingArchiveList" class="shopping-archive-list"><p class="shopping-archive-empty">Todavía no tienes listas guardadas.</p></div>
+    </section>
+  </div>
+
+  <div id="editShoppingArchiveModal" class="modal hidden">
+    <div class="modal-content">
+      <h3>Editar lista guardada</h3>
+      <label for="archiveEditName">Nombre de la lista</label>
+      <input id="archiveEditName" type="text" placeholder="Nombre de la lista">
+      <label for="archiveEditProducts">Productos (uno por línea: producto | cantidad | precio)</label>
+      <textarea id="archiveEditProducts" rows="8" placeholder="Leche | 2 | 1.20"></textarea>
+      <div class="modal-actions"><button id="saveShoppingArchiveEdit">Guardar cambios</button><button id="cancelShoppingArchiveEdit" type="button">Cancelar</button></div>
+    </div>
   </div>
 
   <!-- MODAL CREAR LISTA -->
 <div id="createListModal" class="modal hidden">
-
-   <div class="modal-content">
-
-    <h3>📋 Crear nueva lista</h3>
-
-    <input type="text"
-           id="newListName"
-           placeholder="Nombre de la lista">
-           <label for="newListColor">Color de la lista:</label>
-           <input type="color" id="newListColor" value="#4CAF50">
-
-
-    <div class="modal-actions">
-      <button id="saveNewListBtn">Crear</button>
-      <button id="closeListModalBtn">Cancelar</button>
+  <div class="modal-content shopping-template-modal">
+    <h3>🛒 Elige una lista</h3>
+    <p class="shopping-template-intro">Selecciona el supermercado que necesites. Solo se añadirá a tus listas cuando lo elijas.</p>
+    <div id="shoppingTemplates" class="shopping-templates">
+      <button type="button" class="shopping-template" data-template="mercadona" style="--store-color:#168447"><span class="store-logo">M</span><span><strong>Mercadona</strong><small>Crear lista</small></span><span class="template-plus">＋</span></button>
+      <button type="button" class="shopping-template" data-template="carrefour" style="--store-color:#0756a5"><span class="store-logo">✦</span><span><strong>Carrefour</strong><small>Crear lista</small></span><span class="template-plus">＋</span></button>
+      <button type="button" class="shopping-template" data-template="lidl" style="--store-color:#0050aa"><span class="store-logo">L</span><span><strong>Lidl</strong><small>Crear lista</small></span><span class="template-plus">＋</span></button>
+      <button type="button" class="shopping-template" data-template="dia" style="--store-color:#d71920"><span class="store-logo">D</span><span><strong>DIA</strong><small>Crear lista</small></span><span class="template-plus">＋</span></button>
+      <button type="button" class="shopping-template" data-template="alcampo" style="--store-color:#e32636"><span class="store-logo">A</span><span><strong>Alcampo</strong><small>Crear lista</small></span><span class="template-plus">＋</span></button>
+      <button type="button" class="shopping-template" data-template="custom" style="--store-color:#64748b"><span class="store-logo">＋</span><span><strong>Lista personalizada</strong><small>Elegir nombre y color</small></span><span class="template-plus">›</span></button>
     </div>
-
+    <div id="customListFields" class="custom-list-fields hidden">
+      <label for="newListName">Nombre de la lista</label>
+      <input type="text" id="newListName" placeholder="Ej. Frutería, farmacia...">
+      <label for="newListColor">Color de la lista</label>
+      <input type="color" id="newListColor" value="#4CAF50">
+      <div class="modal-actions"><button id="saveNewListBtn">Crear lista</button><button type="button" id="backToTemplatesBtn">Volver</button></div>
+    </div>
+    <div class="modal-actions"><button type="button" id="closeListModalBtn">Cancelar</button></div>
   </div>
-  </div>
+</div>
 
 
 
@@ -338,27 +357,17 @@
  
   <h2>Calendario laboral</h2>
 
-  <!-- Pestaña flotante -->
-  <div id="memberTab">Miembro ▼</div>
-
-  <!-- Dropdown flotante -->
-  <div id="memberDropdown">
-    <select id="workMemberSelect">
-      <option value="">Seleccionar miembro</option>
-    </select>
+  <div id="workMemberPicker" class="work-member-picker">
+    <p class="work-member-intro">Selecciona a la persona para consultar o gestionar su jornada.</p>
+    <div id="workMemberCards" class="work-member-cards"></div>
   </div>
-
-  <!-- MENSAJE -->
-  
-  <div id="workCalendarPlaceholder" class="placeholder-card hidden">
-    <div id="topRow">
-      <span id="mainPrompt">¿Libras o trabajas hoy?</span>
-      <span id="motivacionText"></span>
-    </div>
-    <span id="memberPrompt">Selecciona un miembro de la familia para comenzar</span>
+  <div id="workCalendarToolbar" class="work-calendar-toolbar hidden">
+    <button id="backToWorkMembers" type="button" class="work-back-button">← Todos los miembros</button>
+    <strong id="activeWorkMemberName"></strong>
   </div>
-
-  <!-- CALENDARIO -->
+  <select id="workMemberSelect" class="hidden" aria-hidden="true" tabindex="-1">
+    <option value="">Seleccionar miembro</option>
+  </select>
   <div id="workCalendar" class="hidden"></div>
   
 
@@ -382,39 +391,45 @@
 
     <hr>
 
-    <h4>Turno 1</h4>
+    <div class="work-shifts-compact">
+      <section class="work-shift-compact-card">
+        <div class="work-shift-compact-heading"><span class="work-shift-dot shift-one-dot"></span><h4>turno 1</h4></div>
+        <label for="workShiftName1">nombre</label>
+        <input type="text" id="workShiftName1" placeholder="Nombre del turno">
+        <label for="workShiftColor1">color</label>
+        <input type="color" id="workShiftColor1" value="#4CAF50">
+      </section>
+      <section class="work-shift-compact-card">
+        <div class="work-shift-compact-heading"><span class="work-shift-dot shift-two-dot"></span><h4>turno 2</h4></div>
+        <label for="workShiftName2">nombre</label>
+        <input type="text" id="workShiftName2" placeholder="Nombre del turno">
+        <label for="workShiftColor2">color</label>
+        <input type="color" id="workShiftColor2" value="#2196F3">
+      </section>
+    </div>
 
-    <label>Nombre Turno 1</label>
-    <input type="text" id="workShiftName1" placeholder="Nombre turno 1">
+        <h4>turnos preestablecidos</h4>
+    <div id="workPresetShifts" class="work-preset-shifts">
+      <button type="button" class="work-preset-chip" data-name="libre" data-color="#b9e8c8">libre</button>
+      <button type="button" class="work-preset-chip" data-name="vacaciones" data-color="#ed941f">vacaciones</button>
+      <button type="button" class="work-preset-chip" data-name="asuntos propios" data-color="#2878c7">asuntos propios</button>
+      <button type="button" class="work-preset-chip" data-name="festivos" data-color="#8054b8">festivos</button>
+      <button type="button" class="work-preset-chip" data-name="trabajo" data-color="#98613f">trabajo</button>
+      <button type="button" class="work-preset-chip" data-name="paro" data-color="#858b96">paro</button>
+    </div>
 
-    <label>Color turno 1</label>
-    <input type="color" id="workShiftColor1" value="#4CAF50">
+    <details class="work-custom-details">
+      <summary>Mis turnos personalizados <span>Ver y gestionar</span></summary>
+      <div id="workTemplatesContainer" class="work-templates"></div>
+      <button id="addTemplateBtn" class="secondary work-create-template">＋ Crear tipo de turno</button>
+    </details>
 
     <hr>
 
-    <h4>Turno 2</h4>
+    <h4>notas del día</h4>
+    <textarea id="workDayNote" rows="3" placeholder="Añade una nota para este día…"></textarea>
 
-    <label>Nombre Turno 2</label>
-    <input type="text" id="workShiftName2" placeholder="Nombre turno 2">
-
-    <label>Color turno 2</label>
-    <input type="color" id="workShiftColor2" value="#2196F3">
-
-        <h4>Turnos rápidos</h4>
-
-<div id="workTemplatesContainer" class="work-templates"></div>
-
-<button id="addTemplateBtn" class="secondary">
-  ➕ Crear tipo de turno
-</button>
-
-    <hr>
-
-
-
-
-
-<button id="saveWorkDayBtn">Guardar</button>
+    <button id="saveWorkDayBtn">Guardar</button>
 <button id="cancelWorkDayBtn">Cancelar</button>
 <button id="deleteWorkShiftBtn">Eliminar día</button>
 <button id="deleteShift1Btn">Eliminar turno 1</button>
