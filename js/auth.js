@@ -708,10 +708,18 @@ const addEventModal = document.getElementById("addEventModal");
 
 const saveEventBtn = document.getElementById("saveEventBtn");
 
-addEventBtn.addEventListener("click", () => {
-  loadNotifyList(); // ← AQUÍ CARGAMOS LOS MIEMBROS
+function openAddEventModal(dateValue = "") {
+  loadNotifyList();
+  const dateInput = document.getElementById("eventDate");
+  if (dateInput) dateInput.value = dateValue || new Date().toLocaleDateString("sv-SE");
+  document.getElementById("eventTime").value = "";
+  document.getElementById("eventShortTitle").value = "";
+  document.getElementById("eventDescription").value = "";
   addEventModal.classList.remove("hidden");
-});
+}
+
+addEventBtn.addEventListener("click", () => openAddEventModal());
+document.getElementById("closeEventModal")?.addEventListener("click", () => addEventModal.classList.add("hidden"));
 async function loadNotifyList() {
   const snap = await getDoc(doc(db, "households", currentHouseholdId));
   const members = snap.data().members;
@@ -792,7 +800,7 @@ checks.forEach(chk => {
 
   addEventModal.classList.add("hidden");
   loadAgendaEvents();
-  loadCalendarEventsForMonth(new Date());
+  refreshCalendarEvents();
 });
 
 
@@ -1029,7 +1037,7 @@ snap.forEach(docu => {
     btn.addEventListener("click", async () => {
       await deleteDoc(doc(db, "households", currentHouseholdId, "events", btn.dataset.id));
       loadAgendaEvents();
-      loadCalendarEventsForMonth(new Date());
+      refreshCalendarEvents();
     });
   });
 
@@ -1137,7 +1145,7 @@ await updateDoc(doc(db, "households", currentHouseholdId, "events", id), {
   modal.classList.add("hidden");
 
   loadAgendaEvents();
-  loadCalendarEventsForMonth(new Date());
+  refreshCalendarEvents();
 });
 
 document.getElementById("closeEditEventModal").addEventListener("click", () => {
@@ -1149,6 +1157,11 @@ document.getElementById("closeEditEventModal").addEventListener("click", () => {
   //  CALENDARIO
   // ======================================================
 let calendar; // referencia global
+
+function refreshCalendarEvents(date) {
+  const visibleDate = date || (calendar ? calendar.getDate() : new Date());
+  return loadCalendarEventsForMonth(visibleDate);
+}
 
 // ===============================
 // CARGAR EVENTOS DEL MES ACTUAL
@@ -1222,6 +1235,9 @@ calendar = new FullCalendar.Calendar(calendarEl, {
   events: events,
   fixedWeekCount: false,
    expandRows: true,
+  dateClick: function(info) {
+    openAddEventModal(info.dateStr);
+  },
   datesSet: function(info) {
     loadCalendarEventsForMonth(info.start);
   },
@@ -1272,7 +1288,7 @@ document.getElementById("deleteEventBtn").addEventListener("click", async () => 
 
   modal.classList.add("hidden");
   loadAgendaEvents();
-  loadCalendarEventsForMonth(new Date());
+  refreshCalendarEvents();
 });
 
 async function handleEventDrop(info) {
@@ -1423,14 +1439,20 @@ window.micasaGetCurrentListId = () => currentListId;
 let listIdToDelete = null;
 
 /* =====================================================
-   CREAR LISTA (MODAL)
+   CREAR LISTAS DESDE CATÁLOGO DE SUPERMERCADOS
 ===================================================== */
+const SHOPPING_LIST_TEMPLATES = {
+  mercadona: { name: "Mercadona", color: "#168447", icon: "M", logo: "assets/store-logos/mercadona.svg" },
+  carrefour: { name: "Carrefour", color: "#0756a5", icon: "✦", logo: "assets/store-logos/carrefour.svg" },
+  lidl: { name: "Lidl", color: "#0050aa", icon: "L", logo: "assets/store-logos/lidl.svg" },
+  dia: { name: "DIA", color: "#d71920", icon: "D", logo: "assets/store-logos/dia.svg" },
+  alcampo: { name: "Alcampo", color: "#e32636", icon: "A", logo: "assets/store-logos/alcampo.svg" }
+};
 
 createListBtn?.addEventListener("click", () => {
-
-  const modal = document.getElementById("createListModal");
-  modal?.classList.remove("hidden");
-
+  document.getElementById("customListFields")?.classList.add("hidden");
+  document.getElementById("shoppingTemplates")?.classList.remove("hidden");
+  createListModal?.classList.remove("hidden");
 });
 
 const saveNewListBtn = document.getElementById("saveNewListBtn");
@@ -1438,75 +1460,230 @@ const newListNameInput = document.getElementById("newListName");
 const createListModal = document.getElementById("createListModal");
 const closeListModalBtn = document.getElementById("closeListModalBtn");
 
-saveNewListBtn?.addEventListener("click", async () => {
-
-  const name = newListNameInput.value.trim();
+async function createShoppingListRecord({ name, color, icon = "🛒", templateId = null }) {
   if (!name || !currentHouseholdId) return;
-
-const color = document.getElementById("newListColor").value;
-
-await addDoc(collection(db, "shoppingLists"), {
-  name,
-  householdId: currentHouseholdId,
-  color, // 👈 guardamos el color elegido
-  createdAt: serverTimestamp()
-});
-
-
-  newListNameInput.value = "";
+  // Una lista por supermercado: si ya existe, se evita crear duplicados.
+  if (templateId) {
+    const existing = await getDocs(query(
+      collection(db, "shoppingLists"),
+      where("householdId", "==", currentHouseholdId),
+      where("templateId", "==", templateId)
+    ));
+    if (!existing.empty) {
+      alert(`Ya tienes una lista de ${name}. Puedes abrirla desde tus listas.`);
+      return;
+    }
+  }
+  await addDoc(collection(db, "shoppingLists"), {
+    name,
+    householdId: currentHouseholdId,
+    color,
+    icon,
+    templateId,
+    createdAt: serverTimestamp()
+  });
   createListModal?.classList.add("hidden");
-
   loadShoppingLists();
   window.dispatchEvent(new CustomEvent("micasa:shopping-lists-updated"));
+}
+
+// Elegir una plantilla añade esa lista a las listas del hogar; el catálogo no crea listas por sí solo.
+document.getElementById("shoppingTemplates")?.addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-template]");
+  if (!button) return;
+  const templateId = button.dataset.template;
+  if (templateId === "custom") {
+    document.getElementById("shoppingTemplates")?.classList.add("hidden");
+    document.getElementById("customListFields")?.classList.remove("hidden");
+    newListNameInput?.focus();
+    return;
+  }
+  const template = SHOPPING_LIST_TEMPLATES[templateId];
+  if (!template) return;
+  button.disabled = true;
+  try {
+    await createShoppingListRecord({ ...template, templateId });
+  } catch (error) {
+    console.error("Error creando lista predeterminada:", error);
+    alert("No se ha podido crear la lista. Inténtalo de nuevo.");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+saveNewListBtn?.addEventListener("click", async () => {
+  const name = newListNameInput?.value.trim();
+  if (!name || !currentHouseholdId) return;
+  const color = document.getElementById("newListColor")?.value || "#4CAF50";
+  try {
+    await createShoppingListRecord({ name, color, icon: "🛒" });
+    newListNameInput.value = "";
+  } catch (error) {
+    console.error("Error creando lista personalizada:", error);
+    alert("No se ha podido crear la lista. Inténtalo de nuevo.");
+  }
+});
+
+document.getElementById("backToTemplatesBtn")?.addEventListener("click", () => {
+  document.getElementById("customListFields")?.classList.add("hidden");
+  document.getElementById("shoppingTemplates")?.classList.remove("hidden");
 });
 
 closeListModalBtn?.addEventListener("click", () => {
   createListModal?.classList.add("hidden");
 });
 
-
 /* =====================================================
-   CARGAR LISTAS
+   CARGAR LISTAS Y CONTADOR DE PRODUCTOS
 ===================================================== */
+let shoppingListsLoadVersion = 0;
 
 async function loadShoppingLists() {
+  if (!listsContainer || !currentHouseholdId) return;
 
-  if (!listsContainer) return;
-
-  listsContainer.innerHTML = "";
-
+  // Cada actualización invalida las cargas anteriores. Así, si dos eventos
+  // solicitan refrescar a la vez, solo la última puede pintar las tarjetas.
+  const loadVersion = ++shoppingListsLoadVersion;
+  const householdId = currentHouseholdId;
   const q = query(
     collection(db, "shoppingLists"),
-    where("householdId", "==", currentHouseholdId)
+    where("householdId", "==", householdId)
   );
-
   const snap = await getDocs(q);
+  const fragment = document.createDocumentFragment();
 
-  snap.forEach(docu => {
-
+  for (const docu of snap.docs) {
+    const listData = docu.data();
+    if (listData.archived === true) continue;
+    const productsSnap = await getDocs(collection(db, "shoppingLists", docu.id, "products"));
+    // El contador representa solo productos pendientes, no los ya comprados.
+    const productCount = productsSnap.docs.filter(productDoc => !productDoc.data().completed).length;
     const div = document.createElement("div");
     div.classList.add("shopping-list-card");
     div.dataset.id = docu.id;
-
+    const template = listData.templateId ? SHOPPING_LIST_TEMPLATES[listData.templateId] : null;
+    const icon = listData.icon || template?.icon || "🛒";
+    const logo = template?.logo;
+    const color = listData.color || "#4CAF50";
+    const safeName = String(listData.name || "Lista").replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
     div.innerHTML = `
-      <div class="list-row">
-        <h3 class="list-name">${docu.data().name}</h3>
-        <div class="list-actions">
-          <button class="deleteListBtn" data-id="${docu.id}">🗑</button>
-        </div>
-      </div>
-    `;
+      <div class="list-row" style="--list-color:${color}">
+        ${logo ? `<img class="shopping-list-store-icon" src="${logo}" alt="" aria-hidden="true" loading="lazy">` : `<span class="shopping-list-store-icon" aria-hidden="true">${icon}</span>`}
+        <h3 class="list-name">${safeName}</h3>
+        <span class="shopping-list-count ${productCount === 0 ? "is-empty" : ""}">${productCount} ${productCount === 1 ? "producto" : "productos"}</span>
+        <div class="list-actions"><button class="archiveListBtn subtle-save-list" data-id="${docu.id}" aria-label="Guardar lista para reutilizar" title="Guardar lista"><span aria-hidden="true">⌑</span></button><button class="deleteListBtn" data-id="${docu.id}" aria-label="Eliminar lista">🗑</button></div>
+      </div>`;
+    fragment.appendChild(div);
+  }
 
-    // 👇 APLICAR COLOR AQUÍ
-    const row = div.querySelector(".list-row");
-    row.style.backgroundColor = docu.data().color;
-    row.style.color = "white";
-
-    listsContainer.appendChild(div);
-  });
+  // No reemplazar la vista si entretanto se inició otra carga o cambió el hogar.
+  if (loadVersion !== shoppingListsLoadVersion || householdId !== currentHouseholdId) return;
+  listsContainer.replaceChildren(fragment);
+  loadShoppingArchive().catch(error => console.warn("No se pudo cargar el archivo de listas:", error));
 }
 
+// Mantener actualizado el contador cuando se añade o elimina un producto.
+window.addEventListener("micasa:shopping-updated", () => { loadShoppingLists(); });
 
+/* =====================================================
+   ARCHIVO DE LISTAS GUARDADAS / REUTILIZABLES
+===================================================== */
+const shoppingArchiveList = document.getElementById("shoppingArchiveList");
+let editingShoppingArchiveId = null;
+
+async function loadShoppingArchive() {
+  if (!shoppingArchiveList || !window.currentHouseholdId) return;
+  const snap = await getDocs(query(collection(db, "shoppingLists"), where("householdId", "==", window.currentHouseholdId)));
+  const archivedDocs = snap.docs.filter(item => item.data().archived === true);
+  if (!archivedDocs.length) {
+    shoppingArchiveList.innerHTML = '<p class="shopping-archive-empty">Todavía no tienes listas guardadas.</p>';
+    return;
+  }
+  const cards = await Promise.all(archivedDocs.map(async item => {
+    const data = item.data();
+    const safe = escapeShoppingText(data.name || "Lista guardada");
+    const products = await getDocs(collection(db, "shoppingLists", item.id, "products"));
+    const count = products.size;
+    return `<article class="shopping-archive-card" data-archive-id="${item.id}">
+      <div class="shopping-archive-card-main"><span class="shopping-archive-icon">${escapeShoppingText(data.icon || "🛒")}</span><div><strong>${safe}</strong><small>${count} ${count === 1 ? "producto" : "productos"}</small></div></div>
+      <div class="shopping-archive-actions"><button type="button" class="reuseShoppingArchive" data-id="${item.id}">Reutilizar</button><button type="button" class="editShoppingArchive" data-id="${item.id}" aria-label="Editar lista">✎</button><button type="button" class="deleteShoppingArchive" data-id="${item.id}" aria-label="Borrar lista">🗑</button></div>
+    </article>`;
+  }));
+  shoppingArchiveList.innerHTML = cards.join("");
+}
+
+async function saveListToArchive(listId) {
+  const listSnap = await getDoc(doc(db, "shoppingLists", listId));
+  if (!listSnap.exists()) throw new Error("La lista ya no existe.");
+  const listData = listSnap.data();
+  await updateDoc(doc(db, "shoppingLists", listId), { archived: true, archivedAt: serverTimestamp() });
+  await loadShoppingArchive();
+  alert("Lista guardada. Ya puedes reutilizarla cuando quieras.");
+}
+
+shoppingArchiveList?.addEventListener("click", async event => {
+  const reuse = event.target.closest(".reuseShoppingArchive");
+  const edit = event.target.closest(".editShoppingArchive");
+  const remove = event.target.closest(".deleteShoppingArchive");
+  try {
+    if (reuse) {
+      const archivedRef = doc(db, "shoppingLists", reuse.dataset.id);
+      const productsSnap = await getDocs(collection(db, "shoppingLists", reuse.dataset.id, "products"));
+      await updateDoc(archivedRef, { archived: false, reusedAt: serverTimestamp() });
+      for (const productDoc of productsSnap.docs) {
+        await updateDoc(doc(db, "shoppingLists", reuse.dataset.id, "products", productDoc.id), { completed: false });
+      }
+      await loadShoppingLists();
+      window.dispatchEvent(new CustomEvent("micasa:shopping-lists-updated"));
+      alert("La lista guardada vuelve a tus listas activas, con todos sus productos pendientes.");
+    } else if (edit) {
+      const snap = await getDoc(doc(db, "shoppingLists", edit.dataset.id));
+      if (!snap.exists()) return;
+      const data = snap.data();
+      editingShoppingArchiveId = edit.dataset.id;
+      document.getElementById("archiveEditName").value = data.name || "";
+      const productsSnap = await getDocs(collection(db, "shoppingLists", edit.dataset.id, "products"));
+      document.getElementById("archiveEditProducts").value = productsSnap.docs.map(productDoc => { const p = productDoc.data(); return `${p.name || ""} | ${p.qty ?? "1"} | ${p.price ?? 0}`; }).join("\n");
+      document.getElementById("editShoppingArchiveModal").classList.remove("hidden");
+    } else if (remove) {
+      if (!confirm("¿Quieres borrar definitivamente esta lista guardada?")) return;
+      const productsSnap = await getDocs(collection(db, "shoppingLists", remove.dataset.id, "products"));
+      for (const productDoc of productsSnap.docs) await deleteDoc(doc(db, "shoppingLists", remove.dataset.id, "products", productDoc.id));
+      await deleteDoc(doc(db, "shoppingLists", remove.dataset.id));
+      await loadShoppingArchive();
+    }
+  } catch (error) {
+    console.error("Error gestionando lista guardada:", error);
+    alert("No se ha podido completar la operación. Comprueba la conexión.");
+  }
+});
+
+document.getElementById("saveShoppingArchiveEdit")?.addEventListener("click", async () => {
+  if (!editingShoppingArchiveId) return;
+  const name = document.getElementById("archiveEditName").value.trim();
+  if (!name) return alert("Escribe un nombre para la lista.");
+  const products = document.getElementById("archiveEditProducts").value.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
+    const [productName, qty = "1", price = "0"] = line.split("|").map(part => part.trim());
+    return { name: productName, qty, price: Number(String(price).replace(",", ".")) || 0 };
+  }).filter(product => product.name);
+  try {
+    const archivedListRef = doc(db, "shoppingLists", editingShoppingArchiveId);
+    await updateDoc(archivedListRef, { name, updatedAt: serverTimestamp() });
+    const oldProducts = await getDocs(collection(db, "shoppingLists", editingShoppingArchiveId, "products"));
+    for (const oldProduct of oldProducts.docs) await deleteDoc(doc(db, "shoppingLists", editingShoppingArchiveId, "products", oldProduct.id));
+    for (const product of products) await addDoc(collection(db, "shoppingLists", editingShoppingArchiveId, "products"), { ...product, completed: false, createdAt: serverTimestamp() });
+    document.getElementById("editShoppingArchiveModal").classList.add("hidden");
+    editingShoppingArchiveId = null;
+    await loadShoppingArchive();
+  } catch (error) {
+    console.error("Error guardando cambios de lista archivada:", error);
+    alert("No se han podido guardar los cambios.");
+  }
+});
+document.getElementById("cancelShoppingArchiveEdit")?.addEventListener("click", () => {
+  document.getElementById("editShoppingArchiveModal").classList.add("hidden");
+  editingShoppingArchiveId = null;
+});
 
 /* =====================================================
    ABRIR LISTA
@@ -1538,7 +1715,17 @@ function openList(listId) {
    CLICK EN LISTAS (ABRIR / BORRAR)
 ===================================================== */
 
-listsContainer?.addEventListener("click", (e) => {
+listsContainer?.addEventListener("click", async (e) => {
+
+  const archiveBtn = e.target.closest(".archiveListBtn");
+  if (archiveBtn) {
+    e.stopPropagation();
+    archiveBtn.disabled = true;
+    try { await saveListToArchive(archiveBtn.dataset.id); }
+    catch (error) { console.error("Error guardando lista:", error); alert("No se ha podido guardar la lista."); }
+    finally { archiveBtn.disabled = false; }
+    return;
+  }
 
   // 🔥 Si se pulsa borrar
   const deleteBtn = e.target.closest(".deleteListBtn");
@@ -1585,7 +1772,8 @@ confirmDeleteListBtn?.addEventListener("click", async () => {
     deleteListModal?.classList.add("hidden");
     listIdToDelete = null;
 
-    loadShoppingLists();
+    // shopping-updated refresca una sola vez el listado y el resumen familiar.
+    // shopping-lists-updated actualiza los selectores de otras secciones.
     window.dispatchEvent(new CustomEvent("micasa:shopping-updated"));
     window.dispatchEvent(new CustomEvent("micasa:shopping-lists-updated"));
 
@@ -2143,6 +2331,17 @@ document.addEventListener("click", (e) => {
   showLogin();
 
 });
+
+
+
+
+
+
+
+
+
+
+
 
 
 
