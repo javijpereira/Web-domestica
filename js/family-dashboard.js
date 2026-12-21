@@ -48,11 +48,11 @@ document.addEventListener("click", (event) => {
 
 window.addEventListener("micasa:menu-updated", () => { if (activeHousehold) loadTodayMeals(); });
 window.addEventListener("micasa:shopping-updated", () => { if (activeHousehold) loadShoppingSummary(activeHousehold); });
-window.addEventListener("micasa:work-updated", () => { if (activeHousehold) loadTodayWork(activeHousehold); });
+window.addEventListener("micasa:work-updated", () => { if (activeHousehold) { loadTodayWork(activeHousehold); loadWorkNotes(activeHousehold); } });
 window.addEventListener("micasa:profiles-updated", async () => {
   if (!activeHousehold) return;
   await loadFamilyMembers(activeHousehold);
-  await loadTodayWork(activeHousehold);
+  await Promise.all([loadTodayWork(activeHousehold), loadWorkNotes(activeHousehold)]);
 });
 
 window.addEventListener("micasa:household-ready", (event) => {
@@ -68,7 +68,7 @@ async function startDashboard(householdId) {
   const now = new Date();
   $("hubDate").textContent = now.toLocaleDateString("es-ES", { weekday:"long", day:"numeric", month:"long" });
   await loadFamilyMembers(householdId);
-  await Promise.all([loadTodayMeals(), loadTodayWork(householdId), loadShoppingSummary(householdId)]);
+  await Promise.all([loadTodayMeals(), loadTodayWork(householdId), loadWorkNotes(householdId), loadShoppingSummary(householdId)]);
   subscribeEvents(householdId);
   subscribeTasks(householdId);
 }
@@ -112,6 +112,14 @@ function populateWorkMemberSelect(members) {
   }
   select.disabled = members.length === 0;
   select.setAttribute("aria-label", "Seleccionar miembro de la familia para consultar su calendario laboral");
+  const cards = $("workMemberCards");
+  if (cards) {
+    cards.innerHTML = members.length ? members.map(member => {
+      const name = escapeHTML(member.name || member.displayName || "Miembro");
+      const avatar = avatarEmoji[member.avatar] || "👤";
+      return `<button type="button" class="work-member-card" data-work-member="${escapeHTML(member.uid)}"><span class="work-member-avatar">${avatar}</span><span class="work-member-card-name">${name}</span><span class="work-member-card-caption">Ver calendario laboral</span><span class="work-member-card-arrow">→</span></button>`;
+    }).join("") : '<p class="hub-empty">Aún no hay miembros en este hogar.</p>';
+  }
 }
 
 function renderProfiles(members) {
@@ -140,6 +148,15 @@ function renderProfiles(members) {
 document.addEventListener("click", (event) => {
   const profile = event.target.closest("[data-profile-uid]");
   if (profile) window.openFamilyProfile?.(profile.dataset.profileUid);
+});
+
+document.addEventListener("click", (event) => {
+  const card = event.target.closest("[data-work-member]");
+  if (!card) return;
+  const select = $("workMemberSelect");
+  if (!select) return;
+  select.value = card.dataset.workMember;
+  select.dispatchEvent(new Event("change", { bubbles: true }));
 });
 
 async function loadTodayMeals(householdId = activeHousehold) {
@@ -249,6 +266,37 @@ async function loadTodayWork(householdId) {
   }).join("");
 }
 
+async function loadWorkNotes(householdId) {
+  const target = $("homeWorkNotes");
+  if (!target) return;
+  if (!memberCache.length) {
+    target.innerHTML = '<li class="hub-empty">No hay notas laborales.</li>';
+    return;
+  }
+  try {
+    const today = localDateKey();
+    const allNotes = [];
+    await Promise.all(memberCache.map(async member => {
+      const daysRef = collection(db, "households", householdId, "workSchedules", member.uid, "days");
+      const snap = await getDocs(daysRef);
+      snap.forEach(dayDoc => {
+        const data = dayDoc.data();
+        if (data.note && String(data.note).trim() && dayDoc.id >= today) {
+          allNotes.push({ date: dayDoc.id, note: data.note, member: member.name || member.displayName || "Miembro" });
+        }
+      });
+    }));
+    allNotes.sort((a,b) => a.date.localeCompare(b.date));
+    target.innerHTML = allNotes.length ? allNotes.slice(0,12).map(item => {
+      const date = new Date(`${item.date}T00:00:00`).toLocaleDateString("es-ES", {day:"numeric", month:"short", year:"numeric"});
+      return `<li class="dashboard-work-note"><time>${escapeHTML(date)}</time><strong>${escapeHTML(item.member)}</strong><span>${escapeHTML(item.note)}</span></li>`;
+    }).join("") : '<li class="hub-empty">No hay notas laborales próximas.</li>';
+  } catch (err) {
+    console.warn("No se pudieron cargar las notas laborales:", err);
+    target.innerHTML = '<li class="hub-empty">No se han podido cargar las notas.</li>';
+  }
+}
+
 async function loadShoppingSummary(householdId) {
   const target = $("dashboardShoppingSummary");
   if (!target) return;
@@ -277,8 +325,20 @@ function subscribeEvents(householdId) {
     const events = snapshot.docs.map(d => ({id:d.id, ...d.data()})).sort((a,b) => `${a.date} ${a.time||""}`.localeCompare(`${b.date} ${b.time||""}`));
     const todayEvents = events.filter(e => e.date === today);
     const weekEvents = events.filter(e => e.date > today && e.date <= endKey);
-    target.innerHTML = todayEvents.length ? todayEvents.map(e => `<li class="dashboard-event-item">${escapeHTML(e.time || "")} · ${escapeHTML(e.shortTitle || e.description || "Evento")}</li>`).join("") : '<li class="hub-empty">No hay eventos para hoy.</li>';
-    weekTarget.innerHTML = weekEvents.length ? weekEvents.map(e => `<li>${escapeHTML(e.date)} · ${escapeHTML(e.shortTitle || e.description || "Evento")}</li>`).join("") : '<li class="hub-empty">No hay más eventos esta semana.</li>';
+    const eventCard = (e) => {
+      const date = new Date(`${e.date}T00:00:00`);
+      const dateLabel = date.toLocaleDateString("es-ES", { weekday:"short", day:"numeric", month:"short" });
+      const title = e.shortTitle || e.description || "Evento";
+      const eventColor = /^#[0-9a-f]{3,8}$/i.test(String(e.color || "")) ? e.color : "#6b8fc5";
+      return `<li class="dashboard-event-slide" style="--event-color:${eventColor}">
+        <div class="dashboard-event-date"><span>${escapeHTML(dateLabel)}</span><strong>${escapeHTML(e.time || "Sin hora")}</strong></div>
+        <div class="dashboard-event-description"><strong>${escapeHTML(title)}</strong>${e.description && e.shortTitle ? `<p>${escapeHTML(e.description)}</p>` : ""}</div>
+      </li>`;
+    };
+    target.classList.toggle("dashboard-events-carousel", todayEvents.length > 1);
+    weekTarget.classList.toggle("dashboard-events-carousel", weekEvents.length > 1);
+    target.innerHTML = todayEvents.length ? todayEvents.map(eventCard).join("") : '<li class="hub-empty">No hay eventos para hoy.</li>';
+    weekTarget.innerHTML = weekEvents.length ? weekEvents.map(eventCard).join("") : '<li class="hub-empty">No hay más eventos esta semana.</li>';
   });
 }
 
