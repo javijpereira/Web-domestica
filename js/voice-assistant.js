@@ -372,3 +372,5 @@ window.addEventListener("micasa:household-ready",()=>{
 });
 onAuthStateChanged(auth,user=>{if(!user)$("voiceAssistant")?.classList.add("hidden");});
 
+
+
