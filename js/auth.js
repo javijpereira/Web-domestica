@@ -1,8 +1,11 @@
 // ======================================================
-//  AUTH + NAVEGACIÓN + AGENDA + CALENDARIO + COMPRAS + NOTAS
+//  AUTH + NAVEGACIÓN + CALENDARIO + COMPRAS + NOTAS
 // ======================================================
 
 import { auth, db } from "../firebase.js";
+import { spanishCalendar, localDateKey } from "./calendar-ui.js";
+import { startHouseholdEvents, resetHouseholdEvents, getEventsState, subscribeHouseholdEvents } from "./events-store.js";
+import { productLineTotal, summarizeProducts, compareProducts } from "./shopping-ticket.js";
 window.db = db;
 import {
   createUserWithEmailAndPassword,
@@ -191,7 +194,6 @@ avatarSelect.addEventListener("change", (e) => {
   // PANTALLAS
   const screens = {
     home: document.getElementById("homeScreen"),
-    agenda: document.getElementById("agendaScreen"),
     calendar: document.getElementById("calendarScreen"),
     compra: document.getElementById("compraScreen"),
     notes: document.getElementById("notesScreen"),
@@ -240,20 +242,6 @@ closeRenameModal.addEventListener("click", () => {
 });
 
 
-const futureHeader = document.getElementById("futureEventsHeader");
-const futureList = document.getElementById("futureEventsList");
-const futureArrow = document.getElementById("futureEventsArrow");
-
-futureHeader.addEventListener("click", () => {
-  futureList.classList.toggle("hidden");
-  futureArrow.style.transform = futureList.classList.contains("hidden")
-    ? "rotate(0deg)"
-    : "rotate(180deg)";
-});
-
-
-// ===============================
-// ===============================
 function updateWelcomeBlock() {
   const welcomeText = document.getElementById("welcomeText");
   const dateTime = document.getElementById("dateTime");
@@ -303,20 +291,29 @@ updateWelcomeBlock();
   //  NAVEGACIÓN ENTRE PANTALLAS
   // ======================================================
 
-document.querySelectorAll(".home-btn").forEach(btn => {
-  btn.addEventListener("click", () => {
-    const target = btn.getAttribute("data-screen");
-
-    document.querySelectorAll(".screen").forEach(s => s.classList.add("hidden"));
-    document.getElementById(target).classList.remove("hidden");
-
-    updateBottomNavActive(target);
-
-    if (target === "calendarScreen" && calendar) {
-      setTimeout(() => calendar.updateSize(), 50);
-    }
-  });
-});
+function navigateTo(screenId) {
+  const target = document.getElementById(screenId);
+  if (!target) return;
+  const wasHidden = target.classList.contains("hidden");
+  document.querySelectorAll(".screen").forEach(screen => screen.classList.add("hidden"));
+  target.classList.remove("hidden");
+  updateBottomNavActive(screenId);
+  document.getElementById("bottomMenuPanel")?.classList.remove("show");
+  if (wasHidden) window.scrollTo(0,0);
+  if (screenId === "calendarScreen") {
+    ensureEventCalendar();
+    if (getEventsState().status === "error") startHouseholdEvents(window.currentHouseholdId,{retry:true});
+    requestAnimationFrame(() => calendar?.updateSize());
+  }
+  if (screenId === "workCalendarScreen" && window.selectedWorkMember) {
+    requestAnimationFrame(() => {
+      if (!document.getElementById("workCalendar").classList.contains("hidden")) window.workCalendar?.updateSize();
+    });
+    if (wasHidden) window.loadWorkDaysForMember?.(window.selectedWorkMember);
+  }
+}
+window.micasaNavigateTo = navigateTo;
+document.querySelectorAll(".home-btn[data-screen]").forEach(btn => btn.addEventListener("click", () => navigateTo(btn.dataset.screen)));
 
 // ======================================================
 //  ACTUALIZAR BARRA INFERIOR ACTIVA
@@ -466,68 +463,72 @@ function updateBottomNavActive(screenId) {
   // ======================================================
   //  CAMBIO DE USUARIO
   // ======================================================
+  let authLoadVersion = 0;
   onAuthStateChanged(auth, async (user) => {
-  if (!user) {
-    showLogin();
-    return;
-  }
+    const version = ++authLoadVersion;
+    if (!user) {
+      window.currentHouseholdId = null;
+      resetHouseholdEvents();
+      if (unsubscribeTasks) { unsubscribeTasks(); unsubscribeTasks = null; }
+      if (unsubscribeProducts) { unsubscribeProducts(); unsubscribeProducts = null; }
+      currentListId = null;
+      document.getElementById("productsView").classList.add("hidden");
+      document.getElementById("listsView").classList.remove("hidden");
+      document.getElementById("listsContainer").classList.remove("hidden");
+      document.getElementById("listsContainer").replaceChildren();
+      document.querySelector(".shopping-header").classList.remove("hidden");
+      document.getElementById("shoppingScreenTitle").classList.remove("hidden");
+      app.querySelectorAll(".modal").forEach(modal=>modal.classList.add("hidden"));
+      window.dispatchEvent(new CustomEvent("micasa:household-cleared"));
+      showLogin();
+      return;
+    }
+    try {
+      const [userDoc, householdSnap] = await Promise.all([
+        getDoc(doc(db,"users",user.uid)),
+        getDocs(query(collection(db,"households"),where(`members.${user.uid}`,"==",true)))
+      ]);
+      if (version !== authLoadVersion) return;
+      const profile = userDoc.data() || {};
+      currentUserNameValue = profile.name || profile.displayName || "";
+      let householdData;
+      if (householdSnap.empty) {
+        householdData = { name:"Mi Casa", owner:user.uid, members:{[user.uid]:true}, createdAt:serverTimestamp() };
+        await setDoc(doc(db,"households",user.uid),householdData);
+        if (version !== authLoadVersion) return;
+        window.currentHouseholdId = user.uid;
+      } else {
+        window.currentHouseholdId = householdSnap.docs[0].id;
+        householdData = householdSnap.docs[0].data();
+      }
+      houseNameText.textContent = householdData.name || "Mi Casa";
+      updateWelcomeBlock();
+      window.dispatchEvent(new CustomEvent("micasa:session-profile", {detail:{uid:user.uid,profile}}));
+      // El primer fotograma ya tiene la configuración y las tarjetas finales (o su estado de carga).
+      startHouseholdEvents(window.currentHouseholdId);
+      window.dispatchEvent(new CustomEvent("micasa:household-ready", { detail: {
+        householdId:window.currentHouseholdId, members:householdData.members || {}, userId:user.uid, profile
+      }}));
+      showApp();
+      updateBottomNavActive("homeScreen");
+      loadShoppingLists();
+      loadTasks();
+    } catch (error) {
+      if (version !== authLoadVersion) return;
+      console.error("Error inicializando el hogar:",error);
+      showLogin();
+      alert("No se ha podido cargar el hogar. Comprueba la conexión e inicia sesión de nuevo.");
+    }
+  });
 
-  // 1. Mostrar app
-  showApp();
-
-  // 2. Cargar datos del usuario
-  const userDoc = await getDoc(doc(db, "users", user.uid));
-  currentUserNameValue = userDoc.data().name;
-
-  // 3. Buscar hogar del usuario
-  const q = query(
-    collection(db, "households"),
-    where(`members.${user.uid}`, "==", true)
-  );
-
-  const snap = await getDocs(q);
-
-  if (snap.empty) {
-    // Crear hogar si no existe
-    await setDoc(doc(db, "households", user.uid), {
-      name: "Mi Casa",
-      owner: user.uid,
-      members: { [user.uid]: true },
-      createdAt: serverTimestamp()
-    });
-
-   window.currentHouseholdId = user.uid;
-    homeName.textContent = "Mi Casa";
-  } else {
-    currentHouseholdId = snap.docs[0].id;
-    window.currentHouseholdId = currentHouseholdId;
-    homeName.textContent = snap.docs[0].data().name;
-  }
-
-  // 4. Esperar a que el DOM actualice visibilidad
-  setTimeout(() => {
-    loadMembers();
-    loadAgendaEvents();
-    loadCalendarEventsForMonth(new Date());
-    loadShoppingLists();
-    loadTasks();
-    loadHomeDashboardRealtime();
-    window.dispatchEvent(new CustomEvent("micasa:household-ready", { detail: { householdId: currentHouseholdId } }));
-  }, 50);
-});
-
-
-
-  // ======================================================
   // ======================================================
 // MIEMBROS CORREGIDO
 // ======================================================
 async function loadMembers() {
+  const familyList = document.getElementById("familyMembersList");
+  if (!familyList) return; // family-dashboard.js gestiona los perfiles.
   const snap = await getDoc(doc(db, "households", currentHouseholdId));
   const membersData = snap.data().members || {};
-
-  // Lista de miembros en la pantalla de familia
-  const familyList = document.getElementById("familyMembersList");
   familyList.innerHTML = "";
 
   // Selector del calendario laboral
@@ -577,7 +578,7 @@ async function loadMembers() {
       // Opcional: recargar los días del calendario para el miembro seleccionado
       await loadWorkDaysForMember(window.selectedWorkMember);
     } else {
-      window.selectedWorkMember = null;
+      workSelect.dispatchEvent(new Event("change", { bubbles:true }));
     }
   }
 }
@@ -600,27 +601,9 @@ if (menuNav && bottomMenuPanel) {
   });
 
   // 🔥 Navegar desde el menú
-  bottomMenuPanel.addEventListener("click", async (e) => {
-
-    const btn = e.target.closest(".menu-item");
-    if (!btn) return;
-
-    const screenId = btn.dataset.screen;
-
-    // Ocultar todas las pantallas
-    document.querySelectorAll(".screen").forEach(s => {
-      s.classList.add("hidden");
-    });
-
-    // Mostrar la seleccionada
-    const target = document.getElementById(screenId);
-    if (target) target.classList.remove("hidden");
-
-    // Cerrar menú
-    bottomMenuPanel.classList.remove("show");
-
-    // 🔥 Actualizar barra activa
-    updateBottomNavActive(screenId);
+  bottomMenuPanel.addEventListener("click", event => {
+    const btn = event.target.closest(".menu-item");
+    if (btn) navigateTo(btn.dataset.screen);
   });
 
   document.addEventListener("click", (e) => {
@@ -632,16 +615,7 @@ if (menuNav && bottomMenuPanel) {
 
 }
 
-document.querySelector(`[data-screen="workCalendarScreen"]`)
-  ?.addEventListener("click", () => {
-    loadMembers();
-  });
-
-
-
-
-
-  // ======================================================
+// ======================================================
 //  INVITAR MIEMBROS (CORREGIDO)
 // ======================================================
 
@@ -672,648 +646,308 @@ closeInviteModal.addEventListener("click", () => {
   inviteModal.classList.add("hidden");
 });
 
-const closeEventModal = document.getElementById("closeEventModal");
-
-closeEventModal.addEventListener("click", () => {
-  document.getElementById("addEventModal").classList.add("hidden");
-});
-
-
-  // ======================================================
-  //  AGENDA
-  // ======================================================
-  const agendaList = document.getElementById("agendaList");
-  const addEventBtn = document.getElementById("addEventBtn");
-
-  async function loadAgenda() {
-    agendaList.innerHTML = "";
-
-    const q = query(collection(db, "agenda"), where("householdId", "==", currentHouseholdId));
-    const snap = await getDocs(q);
-
-    snap.forEach(docu => {
-      const li = document.createElement("li");
-      li.textContent = `${docu.data().date} - ${docu.data().title}`;
-      agendaList.appendChild(li);
-    });
-  }
-
- 
-
-  // ===============================
-// AÑADIR EVENTO
-// ===============================
-
+// ======================================================
+// NUEVO EVENTO (el calendario usa la misma colección events de siempre)
+// ======================================================
 const addEventModal = document.getElementById("addEventModal");
-
 const saveEventBtn = document.getElementById("saveEventBtn");
+const closeEventModal = document.getElementById("closeEventModal");
+const notifyList = document.getElementById("notifyList");
+const eventSaveStatus = document.getElementById("eventSaveStatus");
+const eventColors = { padres:"#ff6b6b", hijos:"#4dabf7", casa:"#51cf66" };
+let notifyLoadVersion = 0;
+let emailClientPromise = null;
 
-function openAddEventModal(dateValue = "") {
-  loadNotifyList();
-  const dateInput = document.getElementById("eventDate");
-  if (dateInput) dateInput.value = dateValue || new Date().toLocaleDateString("sv-SE");
-  document.getElementById("eventTime").value = "";
-  document.getElementById("eventShortTitle").value = "";
-  document.getElementById("eventDescription").value = "";
-  addEventModal.classList.remove("hidden");
+// En Safari el teclado puede reducir y desplazar solo el viewport visual.
+function syncVisualViewport() {
+  const viewport=window.visualViewport;
+  if (!viewport) return;
+  document.documentElement.style.setProperty("--micasa-visual-height",viewport.height+"px");
+  document.documentElement.style.setProperty("--micasa-visual-top",viewport.offsetTop+"px");
+}
+syncVisualViewport();
+window.visualViewport?.addEventListener("resize",syncVisualViewport,{passive:true});
+window.visualViewport?.addEventListener("scroll",syncVisualViewport,{passive:true});
+
+function setEventSaveStatus(message) {
+  eventSaveStatus.textContent = message;
+  eventSaveStatus.classList.toggle("hidden", !message);
 }
 
-addEventBtn.addEventListener("click", () => openAddEventModal());
-document.getElementById("closeEventModal")?.addEventListener("click", () => addEventModal.classList.add("hidden"));
-async function loadNotifyList() {
-  const snap = await getDoc(doc(db, "households", currentHouseholdId));
-  const members = snap.data().members;
+function loadEmailClient() {
+  if (emailClientPromise) return emailClientPromise;
+  emailClientPromise = new Promise((resolve,reject) => {
+    const initialize = () => {
+      try { window.emailjs.init("0sPny-acy_XcDU9mn"); resolve(window.emailjs); }
+      catch (error) { reject(error); }
+    };
+    if (window.emailjs) return initialize();
+    const script = document.createElement("script");
+    script.src = "https://cdn.jsdelivr.net/npm/@emailjs/browser@4/dist/email.min.js";
+    script.async = true;
+    const timeout = setTimeout(() => { script.remove(); reject(new Error("Tiempo de espera del servicio de correo")); }, 12000);
+    script.onload = () => { clearTimeout(timeout); initialize(); };
+    script.onerror = () => { clearTimeout(timeout); script.remove(); reject(new Error("No se pudo cargar EmailJS")); };
+    document.head.appendChild(script);
+  }).catch(error => { emailClientPromise = null; throw error; });
+  return emailClientPromise;
+}
 
-  const notifyList = document.getElementById("notifyList");
-  notifyList.innerHTML = "";
+function openAddEventModal(dateValue = "", preset = {}) {
+  const household = window.currentHouseholdId;
+  if (!household || !auth.currentUser) return;
+  document.getElementById("eventDate").value = dateValue || localDateKey(new Date());
+  document.getElementById("eventTime").value = preset.time || "";
+  document.getElementById("eventShortTitle").value = preset.title || "";
+  document.getElementById("eventDescription").value = preset.description || "";
+  document.getElementById("eventCategory").value = "padres";
+  setEventSaveStatus("");
+  addEventModal.classList.remove("hidden");
+  addEventModal.querySelector(".event-editor-body").scrollTop = 0;
+  loadNotifyList(household);
+}
+window.micasaOpenAddEvent = openAddEventModal;
 
-  for (const uid in members) {
-    if (uid === auth.currentUser.uid) continue; // No te notificas a ti mismo
+function closeNewEvent() {
+  if (saveEventBtn.disabled) return;
+  ++notifyLoadVersion;
+  addEventModal.classList.add("hidden");
+}
+closeEventModal.addEventListener("click",closeNewEvent);
 
-    const u = await getDoc(doc(db, "users", uid));
-    const data = u.data();
-
-    const div = document.createElement("div");
-    div.classList.add("notify-item");
-
-    div.innerHTML = `
-      <label>
-        <input type="checkbox" class="notify-check" data-email="${data.email}" data-name="${data.name}">
-        ${data.name} (${data.email})
-      </label>
-    `;
-
-    notifyList.appendChild(div);
+async function loadNotifyList(household) {
+  const version = ++notifyLoadVersion;
+  const uid = auth.currentUser?.uid;
+  const active = () => version === notifyLoadVersion && household === window.currentHouseholdId && uid === auth.currentUser?.uid;
+  notifyList.innerHTML = '<p class="notify-empty">Cargando miembros…</p>';
+  try {
+    let members = window.micasaGetFamilyMembers?.(household);
+    if (!Array.isArray(members)) {
+      const snap = await getDoc(doc(db,"households",household));
+      members = (await Promise.all(Object.keys(snap.data()?.members || {}).filter(id=>id!==uid).map(async memberId => {
+        try {
+          const user = await getDoc(doc(db,"users",memberId));
+          return user.exists() ? { ...user.data(), uid:memberId } : null;
+        } catch { return null; }
+      }))).filter(Boolean);
+    }
+    if (!active()) return;
+    members = members.filter(member => member.uid !== uid);
+    if (!members.length) {
+      notifyList.innerHTML = '<p class="notify-empty">No hay otros miembros en el hogar.</p>';
+      return;
+    }
+    const fragment = document.createDocumentFragment();
+    for (const member of members) {
+      const name = member.name || member.displayName || "Miembro";
+      const label = document.createElement("label");
+      label.className = "notify-member";
+      const avatar = document.createElement("span");
+      avatar.className = "notify-avatar";
+      avatar.textContent = name.trim().charAt(0).toUpperCase() || "?";
+      avatar.setAttribute("aria-hidden","true");
+      const copy = document.createElement("span");
+      copy.className = "notify-member-copy";
+      const strong = document.createElement("strong");
+      strong.textContent = name;
+      const email = document.createElement("small");
+      email.textContent = member.email || "Sin correo electrónico";
+      copy.append(strong,email);
+      const check = document.createElement("input");
+      check.type = "checkbox"; check.className = "notify-check";
+      check.dataset.email = member.email || ""; check.dataset.name = name;
+      check.disabled = !member.email;
+      label.append(avatar,copy,check);
+      fragment.append(label);
+    }
+    notifyList.replaceChildren(fragment);
+  } catch (error) {
+    if (!active()) return;
+    console.error("Error cargando destinatarios:",error);
+    notifyList.innerHTML = '<p class="notify-empty">No se han podido cargar los miembros. Puedes guardar sin avisos o cerrar y reintentar.</p>';
   }
 }
 
-
-// Guardar evento
-saveEventBtn.addEventListener("click", async () => {
+document.getElementById("addEventForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  if (saveEventBtn.disabled || !window.currentHouseholdId) return;
+  const household = window.currentHouseholdId;
   const date = document.getElementById("eventDate").value;
   const time = document.getElementById("eventTime").value;
-  const description = document.getElementById("eventDescription").value;
+  const description = document.getElementById("eventDescription").value.trim();
   const category = document.getElementById("eventCategory").value;
-  const shortTitle = document.getElementById("eventShortTitle").value;
-
-
-
-
-
-  if (!date || !time || !description) {
-    alert("Completa todos los campos.");
+  const shortTitle = document.getElementById("eventShortTitle").value.trim();
+  if (!date || !time || !description) return setEventSaveStatus("Completa la fecha, la hora y la descripción.");
+  const recipients = [...notifyList.querySelectorAll(".notify-check:checked:not(:disabled)")].map(check => ({email:check.dataset.email,name:check.dataset.name}));
+  saveEventBtn.disabled = closeEventModal.disabled = true;
+  saveEventBtn.textContent = "Guardando…";
+  setEventSaveStatus("Guardando evento…");
+  try {
+    await addDoc(collection(db,"households",household,"events"),{ date,time,description,shortTitle,category,color:eventColors[category] || "#1764e8",createdAt:serverTimestamp() });
+  } catch (error) {
+    console.error("Error guardando evento:",error);
+    setEventSaveStatus("No se ha guardado el evento. Comprueba la conexión y vuelve a intentarlo.");
+    saveEventBtn.disabled = closeEventModal.disabled = false;
+    saveEventBtn.textContent = "Guardar evento";
     return;
   }
-
-  const colors = {
-    padres: "#ff6b6b",
-    hijos: "#4dabf7",
-    casa: "#51cf66"
-  };
-
-await addDoc(collection(db, "households", currentHouseholdId, "events"), {
-  date,
-  time,
-  description,
-  shortTitle,
-  category,
-  color: colors[category],
-  createdAt: serverTimestamp()
-});
-
-  // 1. Recoger los miembros seleccionados
-const checks = document.querySelectorAll(".notify-check:checked");
-
-// 2. Enviar email a cada uno
-checks.forEach(chk => {
-  emailjs.send("service_2yful4g", "template_rg45ekn", {
-    to_email: chk.dataset.email,
-    to_name: chk.dataset.name,
-    from_name: currentUserNameValue,
-    event_title: shortTitle,
-    event_date: date,
-    event_time: time,
-    description: description,
-  });
-});
-
-
-  addEventModal.classList.add("hidden");
-  loadAgendaEvents();
-  refreshCalendarEvents();
-});
-
-
-async function loadAgendaEvents() {
-
-  const list = document.getElementById("agendaList");
-  const todayAlert = document.getElementById("todayAlert");
-  const todayEventsList = document.getElementById("todayEventsList");
-  const futureList = document.getElementById("futureEventsList");
-  const pastList = document.getElementById("pastEventsList");
-  const pastCount = document.getElementById("pastEventsCount");
-
-  list.innerHTML = "";
-  todayEventsList.innerHTML = "";
-  futureList.innerHTML = "";
-  if (pastList) pastList.innerHTML = "";
-
-  const today = new Date();
-  today.setHours(0,0,0,0);
- const todayStr = today.toLocaleDateString("sv-SE");
-
-  const now = new Date();
-
-  // Semana actual
-  const weekStart = new Date(today);
-  weekStart.setDate(today.getDate() - today.getDay() + 1);
-
-  const weekEnd = new Date(weekStart);
-  weekEnd.setDate(weekStart.getDate() + 6);
-
-  const q = query(
-    collection(db, "households", currentHouseholdId, "events"),
-    orderBy("date", "asc"),
-    orderBy("time", "asc")
-  );
-
-  const snap = await getDocs(q);
-
-  let todayEvents = [];
-  let futureByMonth = {};
-  let pastEvents = [];
-
-  // ======================================================
-  // RECORRER EVENTOS
-  // ======================================================
-
-snap.forEach(docu => {
-
-  const ev = docu.data();
-  const evDate = new Date(ev.date + "T00:00:00");
-
-  // --- HISTORIAL: conservar y mostrar eventos anteriores ---
-  if (evDate < today) {
-    pastEvents.push({ id: docu.id, ...ev });
-    return;
-  }
-
-  // --- EVENTOS DE HOY (PRIMERO) ---
-  if (ev.date === todayStr) {
-    todayEvents.push({ id: docu.id, ...ev });
-    return;
-  }
-
-  // --- EVENTOS DE ESTA SEMANA ---
-  if (evDate >= weekStart && evDate <= weekEnd) {
-
-    const li = document.createElement("li");
-    li.style.setProperty("border-left", `6px solid ${ev.color}`, "important");
-
-    li.innerHTML = `
-      <div class="agenda-info">
-        <strong>${ev.date} ${ev.time}</strong><br>
-        ${ev.shortTitle || ev.description}
-      </div>
-
-          <div class="agenda-actions">
-          <button class="viewEventBtn" data-id="${docu.id}">
-            <i class="material-icons">visibility</i>
-          </button>
-          <button class="editEventBtn" data-id="${docu.id}">
-            <i class="material-icons">edit</i>
-          </button>
-          <button class="deleteEventBtn" data-id="${docu.id}">
-            <i class="material-icons">delete</i>
-          </button>
-        </div>
-    `;
-
-    list.appendChild(li);
-    return;
-  }
-
-  // --- FUTUROS (DESPUÉS DE LA SEMANA) ---
-  if (evDate > weekEnd) {
-
-    const monthKey = evDate.toLocaleDateString("es-ES", {
-      month: "long",
-      year: "numeric"
-    });
-
-    if (!futureByMonth[monthKey]) {
-      futureByMonth[monthKey] = [];
-    }
-
-    futureByMonth[monthKey].push({ id: docu.id, ...ev });
-  }
-
-});
-
-
-  // ======================================================
-  // MOSTRAR EVENTOS DE HOY
-  // ======================================================
-
-  if (todayEvents.length > 0) {
-
-    todayAlert.classList.remove("hidden");
-    todayEventsList.classList.remove("hidden");
-
-    todayAlert.textContent =
-      todayEvents.length === 1
-        ? "Hoy tienes 1 evento:"
-        : `Hoy tienes ${todayEvents.length} eventos:`;
-
-    todayEvents.forEach(ev => {
-
-      const li = document.createElement("li");
-      li.classList.add("today-item");
-      li.style.setProperty("border-left", `6px solid ${ev.color}`, "important");
-
-      li.innerHTML = `
-        <div class="agenda-info">
-          <strong>${ev.time}</strong><br>
-          ${ev.shortTitle || ev.description}
-        </div>
-
-        <div class="agenda-actions">
-          <button class="viewEventBtn" data-id="${ev.id}">
-            <i class="material-icons">visibility</i>
-          </button>
-          <button class="editEventBtn" data-id="${ev.id}">
-            <i class="material-icons">edit</i>
-          </button>
-          <button class="deleteEventBtn" data-id="${ev.id}">
-            <i class="material-icons">delete</i>
-          </button>
-        </div>
-      `;
-
-      todayEventsList.appendChild(li);
-    });
-
-  } else {
-    todayAlert.classList.add("hidden");
-    todayEventsList.classList.add("hidden");
-  }
-
-
-  // ======================================================
-  // HISTORIAL DE EVENTOS PASADOS
-  // ======================================================
-  pastEvents.sort((a, b) => `${b.date} ${b.time || "00:00"}`.localeCompare(`${a.date} ${a.time || "00:00"}`));
-  if (pastCount) pastCount.textContent = String(pastEvents.length);
-  if (pastList) {
-    if (!pastEvents.length) {
-      const empty = document.createElement("li");
-      empty.className = "history-empty";
-      empty.textContent = "Todavía no hay eventos anteriores.";
-      pastList.appendChild(empty);
-    } else {
-      pastEvents.forEach(ev => {
-        const li = document.createElement("li");
-        li.className = "past-event-item";
-        li.style.setProperty("border-left", `4px solid ${ev.color || "#a7b4c8"}`, "important");
-        li.innerHTML = `<div class="agenda-info"><strong>${ev.date} ${ev.time || ""}</strong><br>${ev.shortTitle || ev.description || "Evento"}</div><div class="agenda-actions"><button class="viewEventBtn" data-id="${ev.id}" aria-label="Ver evento"><i class="material-icons">visibility</i></button></div>`;
-        pastList.appendChild(li);
-      });
+  // El evento se guarda una sola vez. Un fallo de correo no elimina ni duplica el evento.
+  let notificationFailed = false;
+  if (recipients.length) {
+    setEventSaveStatus("Evento guardado. Enviando avisos…");
+    saveEventBtn.textContent = "Enviando…";
+    try {
+      const client = await loadEmailClient();
+      const results = await Promise.allSettled(recipients.map(recipient => client.send("service_2yful4g","template_rg45ekn",{
+        to_email:recipient.email, to_name:recipient.name, from_name:currentUserNameValue,
+        event_title:shortTitle || description, event_date:date, event_time:time, description
+      })));
+      notificationFailed = results.some(result=>result.status==="rejected");
+    } catch (error) {
+      console.error("Error enviando avisos:",error);
+      notificationFailed = true;
     }
   }
-
-  // ======================================================
-  // FUTUROS POR MES
-  // ======================================================
-
-  for (const month in futureByMonth) {
-
-    const header = document.createElement("h3");
-    header.textContent = month.charAt(0).toUpperCase() + month.slice(1);
-    header.classList.add("month-header");
-    futureList.appendChild(header);
-
-    futureByMonth[month].forEach(ev => {
-
-      const li = document.createElement("li");
-      li.style.setProperty("border-left", `6px solid ${ev.color}`, "important");
-
-      li.innerHTML = `
-        <div class="agenda-info">
-          <strong>${ev.date} ${ev.time}</strong><br>
-          ${ev.shortTitle || ev.description}
-        </div>
-
-        <div class="agenda-actions">
-          <button class="viewEventBtn" data-id="${ev.id}">
-            <i class="material-icons">visibility</i>
-          </button>
-          <button class="editEventBtn" data-id="${ev.id}">
-            <i class="material-icons">edit</i>
-          </button>
-          <button class="deleteEventBtn" data-id="${ev.id}">
-            <i class="material-icons">delete</i>
-          </button>
-        </div>
-      `;
-
-      futureList.appendChild(li);
-    });
-  }
-
-
-  // ======================================================
-  // LISTENERS (UNA SOLA VEZ)
-  // ======================================================
-
-  document.querySelectorAll(".editEventBtn").forEach(btn => {
-    btn.addEventListener("click", async () => {
-      const id = btn.dataset.id;
-      const snap = await getDoc(doc(db, "households", currentHouseholdId, "events", id));
-      openEditEvent({ id, ...snap.data() });
-    });
-  });
-
-  document.querySelectorAll(".deleteEventBtn").forEach(btn => {
-    btn.addEventListener("click", async () => {
-      await deleteDoc(doc(db, "households", currentHouseholdId, "events", btn.dataset.id));
-      loadAgendaEvents();
-      refreshCalendarEvents();
-    });
-  });
-
-  document.querySelectorAll(".viewEventBtn").forEach(btn => {
-    btn.addEventListener("click", async () => {
-      const id = btn.dataset.id;
-      const snap = await getDoc(doc(db, "households", currentHouseholdId, "events", id));
-      const ev = snap.data();
-
-      openEventDetails({
-        id,
-        startStr: `${ev.date}T${ev.time}`,
-        extendedProps: {
-          description: ev.description,
-          category: ev.category
-        }
-      });
-    });
-  });
-
-}
-
-const pastEventsToggle = document.getElementById("pastEventsToggle");
-pastEventsToggle?.addEventListener("click", (event) => {
-  event.preventDefault();
-  event.stopPropagation();
-  const panel = document.getElementById("pastEventsPanel");
-  if (!panel) return;
-  const shouldOpen = pastEventsToggle.getAttribute("aria-expanded") !== "true";
-  pastEventsToggle.setAttribute("aria-expanded", String(shouldOpen));
-  panel.classList.toggle("hidden", !shouldOpen);
-  panel.setAttribute("aria-hidden", String(!shouldOpen));
-  const chevron = document.getElementById("pastEventsChevron");
-  if (chevron) chevron.textContent = shouldOpen ? "−" : "＋";
+  saveEventBtn.disabled = closeEventModal.disabled = false;
+  saveEventBtn.textContent = "Guardar evento";
+  closeNewEvent();
+  if (notificationFailed) alert("El evento se ha guardado, pero no se han podido enviar todos los avisos por correo.");
 });
+
+// ======================================================
+// EDICIÓN, DETALLES Y CALENDARIO DE EVENTOS
+// ======================================================
+function findEvent(id) { return getEventsState().events.find(event=>event.id===id); }
 
 function openEditEvent(event) {
+  if (!event) return;
   const modal = document.getElementById("editEventModal");
   modal.dataset.eventId = event.id;
-
-  // Si viene del calendario → tiene startStr
-  if (event.startStr) {
-    const [date, time] = event.startStr.split("T");
-    document.getElementById("editDate").value = date;
-    document.getElementById("editTime").value = time.slice(0,5);
-    document.getElementById("editShortTitle").value = event.title;
-    document.getElementById("editCategory").value = event.extendedProps.category;
-    document.getElementById("editDescription").value = event.extendedProps.description;
-  }
-
-  // Si viene de la agenda → viene con datos directos
-  else {
-    document.getElementById("editDate").value = event.date;
-    document.getElementById("editTime").value = event.time;
-    document.getElementById("editShortTitle").value = event.shortTitle;
-    document.getElementById("editCategory").value = event.category;
-    document.getElementById("editDescription").value = event.description;
-  }
-
+  document.getElementById("editDate").value = event.date || "";
+  document.getElementById("editTime").value = (event.time || "").slice(0,5);
+  document.getElementById("editShortTitle").value = event.shortTitle || "";
+  document.getElementById("editCategory").value = event.category || "casa";
+  document.getElementById("editDescription").value = event.description || "";
   modal.classList.remove("hidden");
+  modal.querySelector(".modal-content").scrollTop = 0;
 }
-
-
 
 document.getElementById("saveEditEventBtn").addEventListener("click", async () => {
   const modal = document.getElementById("editEventModal");
+  const button = document.getElementById("saveEditEventBtn");
   const id = modal.dataset.eventId;
-
-  const shortTitle = document.getElementById("editShortTitle").value;
+  const shortTitle = document.getElementById("editShortTitle").value.trim();
   const date = document.getElementById("editDate").value;
   const time = document.getElementById("editTime").value;
   const category = document.getElementById("editCategory").value;
-  const description = document.getElementById("editDescription").value;
-
-  const checks = document.querySelectorAll(".notify-check:checked");
-
-checks.forEach(chk => {
-  emailjs.send("service_id", "template_id", {
-    to_email: chk.dataset.email,
-    to_name: chk.dataset.name,
-    from_name: currentUserNameValue,
-    event_title: shortTitle || description,
-    event_date: date,
-    event_time: time
-  });
+  const description = document.getElementById("editDescription").value.trim();
+  if (!id || !window.currentHouseholdId || !date || !time || !description) return alert("Completa la fecha, la hora y la descripción.");
+  button.disabled = true;
+  try {
+    await updateDoc(doc(db,"households",window.currentHouseholdId,"events",id),{shortTitle,date,time,category,description,color:eventColors[category] || "#1764e8"});
+    modal.classList.add("hidden");
+  } catch (error) { console.error("Error editando evento:",error); alert("No se han guardado los cambios."); }
+  finally { button.disabled = false; }
 });
+document.getElementById("closeEditEventModal").addEventListener("click", () => document.getElementById("editEventModal").classList.add("hidden"));
 
+let calendar = null;
 
-  const colors = {
-    padres: "#ff6b6b",
-    hijos: "#4dabf7",
-    casa: "#51cf66"
-  };
-
-
-await updateDoc(doc(db, "households", currentHouseholdId, "events", id), {
-  shortTitle,
-  date,
-  time,
-  category,
-  description,
-  color: colors [category]
-});
-
-  modal.classList.add("hidden");
-
-  loadAgendaEvents();
-  refreshCalendarEvents();
-});
-
-document.getElementById("closeEditEventModal").addEventListener("click", () => {
-  document.getElementById("editEventModal").classList.add("hidden");
-});
-
-
-  // ======================================================
-  //  CALENDARIO
-  // ======================================================
-let calendar; // referencia global
-
-function refreshCalendarEvents(date) {
-  const visibleDate = date || (calendar ? calendar.getDate() : new Date());
-  return loadCalendarEventsForMonth(visibleDate);
-}
-
-// ===============================
-// CARGAR EVENTOS DEL MES ACTUAL
-// ===============================
-async function loadCalendarEventsForMonth(date) {
-  const year = date.getFullYear();
-  const month = date.getMonth() + 1;
-
-  const eventsRef = collection(db, "households", currentHouseholdId, "events");
-  const snap = await getDocs(eventsRef);
-
-  const events = [];
-
-  snap.forEach(docu => {
-    const ev = docu.data();
-
-    // Convertir a fecha real
-    const evDateObj = new Date(`${ev.date}T${ev.time}`);
-    const evYear = evDateObj.getFullYear();
-    const evMonth = evDateObj.getMonth() + 1;
-
-    if (evYear === year && evMonth === month) {
-events.push({
-  id: docu.id,
-  title: ev.shortTitle || ev.description,
-  start: new Date(`${ev.date}T${ev.time}`),
-  backgroundColor: ev.color,
-  borderColor: ev.color,
-  extendedProps: {
-    description: ev.description,
-    category: ev.category,
-    color: ev.color,
-    time: ev.time   // ← NECESARIO PARA ARRASTRAR
-  }
-});
-
-
-
-    }
-  });
-
-  if (calendar) {
-    calendar.removeAllEvents();
-    calendar.addEventSource(events);
-    return;
-  }
-
+// FullCalendar se construye al abrir la pantalla, no durante el arranque.
+function ensureEventCalendar() {
+  if (calendar || !window.currentHouseholdId || !window.FullCalendar) return;
   const calendarEl = document.getElementById("calendar");
-
-calendar = new FullCalendar.Calendar(calendarEl, {
-  initialView: "dayGridMonth",
-  locale: "es",
-  headerToolbar: {
-    left: "prev,next",
-    center: "title",
-    right: "today"
-  },
-
-  buttonText: {
-    today: "Hoy"
-  },
-
-  height: "auto",
-  contentHeight: "auto",
-  handleWindowResize: true,
-  firstDay: 1,
-  showNonCurrentDates: false,
-  eventDisplay: "block",
-  editable: true,               // ← permite arrastrar
-  eventDurationEditable: false, // ← evita cambiar duración
-  events: events,
-  fixedWeekCount: false,
-   expandRows: true,
-  dateClick: function(info) {
-    openAddEventModal(info.dateStr);
-  },
-  datesSet: function(info) {
-    loadCalendarEventsForMonth(info.start);
-  },
-  eventClick: function(info) {
-    openEditEvent(info.event);
-  },
-  eventDrop: handleEventDrop     // ← manejador al soltar
-});
-
+  calendar = new FullCalendar.Calendar(calendarEl, {
+    initialView:"dayGridMonth", locale:spanishCalendar,
+    headerToolbar:{left:"title",center:"",right:"prev,next today"},
+    titleFormat:{month:"long",year:"numeric"}, dayHeaderFormat:{weekday:"short"},
+    height:"auto",firstDay:1,showNonCurrentDates:false,fixedWeekCount:false,eventDisplay:"block",
+    editable:true,eventDurationEditable:false,
+    views:{dayGridMonth:{dayMaxEvents:2,displayEventTime:false},listMonth:{editable:false}},
+    events(info, success) {
+      const start = localDateKey(info.start), end = localDateKey(info.end);
+      const state = getEventsState();
+      if (state.householdId !== window.currentHouseholdId) return success([]);
+      const events = state.events.filter(event => event.date >= start && event.date < end).map(event => {
+        const time = /^\d{2}:\d{2}/.test(event.time || "") ? event.time : "";
+        return {
+          id:event.id, title:event.shortTitle || event.description || "Evento",
+          start:time ? `${event.date}T${time}` : event.date, allDay:!time,
+          backgroundColor:event.color,borderColor:event.color,
+          extendedProps:{description:event.description,category:event.category,color:event.color,time}
+        };
+      });
+      success(events);
+    },
+    dateClick(info) { openAddEventModal(info.dateStr.slice(0,10)); },
+    eventClick(info) { openEditEvent(findEvent(info.event.id)); },
+    eventDidMount(info) {
+      const color=info.event.extendedProps.color;
+      info.el.style.setProperty("--event-color",/^#[0-9a-f]{6}$/i.test(color)?color:"#1764e8");
+      info.el.title=info.event.title + (info.event.extendedProps.time ? " · " + info.event.extendedProps.time : "");
+    },
+    datesSet(info) { document.querySelectorAll("[data-event-view]").forEach(button=>button.setAttribute("aria-pressed",String(button.dataset.eventView===info.view.type))); },
+    eventDrop:handleEventDrop
+  });
+  window.eventCalendar = calendar;
   calendar.render();
 }
+subscribeHouseholdEvents(state => {
+  const status=document.getElementById("eventCalendarStatus");
+  status.textContent=state.status==="loading"?"Cargando eventos…":state.status==="error"?"No se han podido cargar los eventos. Vuelve a abrir el calendario para reintentar.":"";
+  status.classList.toggle("hidden",!status.textContent);
+  calendar?.refetchEvents();
+});
+document.querySelectorAll("[data-event-view]").forEach(button => button.addEventListener("click",()=>{
+  ensureEventCalendar();
+  if (calendar) { calendar.changeView(button.dataset.eventView); calendar.updateSize(); }
+}));
+document.getElementById("calendarAddEventBtn").addEventListener("click",()=>{
+  const viewDate=calendar?.getDate() || new Date(),today=new Date();
+  const sameMonth=today.getFullYear()===viewDate.getFullYear()&&today.getMonth()===viewDate.getMonth();
+  openAddEventModal(localDateKey(sameMonth?today:viewDate));
+});
 
-
-// ===============================
-// ABRIR DETALLES DE EVENTO
-// ===============================
 function openEventDetails(event) {
-  const modal = document.getElementById("eventDetailsModal");
-
-  const [date, time] = event.startStr.split("T");
-
-  document.getElementById("detailDate").textContent = date;
-  document.getElementById("detailTime").textContent = time;
- document.getElementById("detailDescription").textContent =
-  event.extendedProps.description || "";
-  document.getElementById("detailCategory").textContent =
-    event.extendedProps.category || "";
-
-  modal.dataset.eventId = event.id;
+  if (!event) return;
+  const modal=document.getElementById("eventDetailsModal");
+  document.getElementById("detailDate").textContent=event.date;
+  document.getElementById("detailTime").textContent=event.time || "Sin hora";
+  document.getElementById("detailDescription").textContent=event.description || event.shortTitle || "";
+  document.getElementById("detailCategory").textContent=({padres:"Padre/Madre",hijos:"Hij@s",casa:"Casa"})[event.category] || event.category || "";
+  modal.dataset.eventId=event.id;
   modal.classList.remove("hidden");
 }
-
-// ===============================
-// CERRAR MODAL DETALLES
-// ===============================
-document.getElementById("closeEventDetails").addEventListener("click", () => {
-  document.getElementById("eventDetailsModal").classList.add("hidden");
-});
-
-// ===============================
-// BORRAR EVENTO
-// ===============================
-document.getElementById("deleteEventBtn").addEventListener("click", async () => {
-  const modal = document.getElementById("eventDetailsModal");
-  const id = modal.dataset.eventId;
-
-  await deleteDoc(doc(db, "households", currentHouseholdId, "events", id));
-
+window.addEventListener("micasa:open-event",event=>openEventDetails(findEvent(event.detail?.id)));
+document.getElementById("closeEventDetails").addEventListener("click",()=>document.getElementById("eventDetailsModal").classList.add("hidden"));
+document.getElementById("editEventDetailsBtn").addEventListener("click",()=>{
+  const modal=document.getElementById("eventDetailsModal");
+  const event=findEvent(modal.dataset.eventId);
   modal.classList.add("hidden");
-  loadAgendaEvents();
-  refreshCalendarEvents();
+  openEditEvent(event);
 });
 
-async function handleEventDrop(info) {
-  const event = info.event;
-
-  // Nueva fecha tras arrastrar
-  const newDate = event.start.toISOString().split("T")[0];
-
-  // Hora original (no cambia al arrastrar)
-  const originalTime = event.extendedProps.time || event.startStr.split("T")[1].slice(0,5);
-
-  // Actualizar en Firestore
-  await updateDoc(
-    doc(db, "households", currentHouseholdId, "events", event.id),
-    {
-      date: newDate,
-      time: originalTime
-    }
-  );
-
-  // Recargar agenda y calendario
-  loadAgendaEvents();
-  loadCalendarEventsForMonth(event.start);
+async function deleteEventFromModal(modalId,buttonId) {
+  const modal=document.getElementById(modalId),button=document.getElementById(buttonId);
+  const id=modal.dataset.eventId;
+  if (!id || !window.currentHouseholdId || !confirm("¿Eliminar este evento del calendario familiar?")) return;
+  button.disabled=true;
+  try {
+    await deleteDoc(doc(db,"households",window.currentHouseholdId,"events",id));
+    modal.classList.add("hidden");
+  } catch(error) { console.error("Error eliminando evento:",error); alert("No se ha podido eliminar el evento."); }
+  finally {button.disabled=false;}
 }
-
+document.getElementById("deleteEventBtn").addEventListener("click",()=>deleteEventFromModal("eventDetailsModal","deleteEventBtn"));
+document.getElementById("deleteEditEventBtn").addEventListener("click",()=>deleteEventFromModal("editEventModal","deleteEditEventBtn"));
+async function handleEventDrop(info) {
+  const event=info.event;
+  try {
+    await updateDoc(doc(db,"households",window.currentHouseholdId,"events",event.id),{date:localDateKey(event.start),time:event.extendedProps.time || ""});
+  } catch(error) {
+    info.revert(); console.error("Error moviendo evento:",error); alert("No se ha podido mover el evento.");
+  }
+}
 
 async function openProfile(uid) {
   const snap = await getDoc(doc(db, "users", uid));
@@ -1452,7 +1086,9 @@ const SHOPPING_LIST_TEMPLATES = {
 createListBtn?.addEventListener("click", () => {
   document.getElementById("customListFields")?.classList.add("hidden");
   document.getElementById("shoppingTemplates")?.classList.remove("hidden");
+  document.getElementById("createListTitle").textContent = "Nueva lista";
   createListModal?.classList.remove("hidden");
+  createListModal?.querySelector(".create-list-body").scrollTo(0,0);
 });
 
 const saveNewListBtn = document.getElementById("saveNewListBtn");
@@ -1470,7 +1106,8 @@ async function createShoppingListRecord({ name, color, icon = "🛒", templateId
       where("templateId", "==", templateId)
     ));
     if (!existing.empty) {
-      alert(`Ya tienes una lista de ${name}. Puedes abrirla desde tus listas.`);
+      const archived = existing.docs.some(item => item.data().archived === true);
+      alert(archived ? `Tienes una lista de ${name} en Listas guardadas. Puedes reutilizarla desde allí.` : `Ya tienes una lista de ${name}. Puedes abrirla desde tus listas.`);
       return;
     }
   }
@@ -1495,7 +1132,7 @@ document.getElementById("shoppingTemplates")?.addEventListener("click", async (e
   if (templateId === "custom") {
     document.getElementById("shoppingTemplates")?.classList.add("hidden");
     document.getElementById("customListFields")?.classList.remove("hidden");
-    newListNameInput?.focus();
+    document.getElementById("createListTitle").textContent = "Personalizar lista";
     return;
   }
   const template = SHOPPING_LIST_TEMPLATES[templateId];
@@ -1527,6 +1164,7 @@ saveNewListBtn?.addEventListener("click", async () => {
 document.getElementById("backToTemplatesBtn")?.addEventListener("click", () => {
   document.getElementById("customListFields")?.classList.add("hidden");
   document.getElementById("shoppingTemplates")?.classList.remove("hidden");
+  document.getElementById("createListTitle").textContent = "Nueva lista";
 });
 
 closeListModalBtn?.addEventListener("click", () => {
@@ -1539,47 +1177,48 @@ closeListModalBtn?.addEventListener("click", () => {
 let shoppingListsLoadVersion = 0;
 
 async function loadShoppingLists() {
-  if (!listsContainer || !currentHouseholdId) return;
-
-  // Cada actualización invalida las cargas anteriores. Así, si dos eventos
-  // solicitan refrescar a la vez, solo la última puede pintar las tarjetas.
-  const loadVersion = ++shoppingListsLoadVersion;
-  const householdId = currentHouseholdId;
-  const q = query(
-    collection(db, "shoppingLists"),
-    where("householdId", "==", householdId)
-  );
-  const snap = await getDocs(q);
-  const fragment = document.createDocumentFragment();
-
-  for (const docu of snap.docs) {
-    const listData = docu.data();
-    if (listData.archived === true) continue;
-    const productsSnap = await getDocs(collection(db, "shoppingLists", docu.id, "products"));
-    // El contador representa solo productos pendientes, no los ya comprados.
-    const productCount = productsSnap.docs.filter(productDoc => !productDoc.data().completed).length;
-    const div = document.createElement("div");
-    div.classList.add("shopping-list-card");
-    div.dataset.id = docu.id;
-    const template = listData.templateId ? SHOPPING_LIST_TEMPLATES[listData.templateId] : null;
-    const icon = listData.icon || template?.icon || "🛒";
-    const logo = template?.logo;
-    const color = listData.color || "#4CAF50";
-    const safeName = String(listData.name || "Lista").replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
-    div.innerHTML = `
-      <div class="list-row" style="--list-color:${color}">
-        ${logo ? `<img class="shopping-list-store-icon" src="${logo}" alt="" aria-hidden="true" loading="lazy">` : `<span class="shopping-list-store-icon" aria-hidden="true">${icon}</span>`}
-        <h3 class="list-name">${safeName}</h3>
-        <span class="shopping-list-count ${productCount === 0 ? "is-empty" : ""}">${productCount} ${productCount === 1 ? "producto" : "productos"}</span>
-        <div class="list-actions"><button class="archiveListBtn subtle-save-list" data-id="${docu.id}" aria-label="Guardar lista para reutilizar" title="Guardar lista"><span aria-hidden="true">⌑</span></button><button class="deleteListBtn" data-id="${docu.id}" aria-label="Eliminar lista">🗑</button></div>
+  if (!listsContainer || !window.currentHouseholdId) return;
+  const version = ++shoppingListsLoadVersion;
+  const household = window.currentHouseholdId;
+  const active = () => version===shoppingListsLoadVersion && household===window.currentHouseholdId;
+  try {
+    const snap = await getDocs(query(collection(db,"shoppingLists"),where("householdId","==",household)));
+    const records = await Promise.all(snap.docs.filter(record=>record.data().archived!==true).map(async record=>{
+      const data = record.data();
+      const products = await getDocs(collection(db,"shoppingLists",record.id,"products"));
+      return {id:record.id,data,count:products.docs.filter(product=>!product.data().completed).length};
+    }));
+    if (!active()) return;
+    const fragment = document.createDocumentFragment();
+    let pending = 0;
+    for (const {id,data,count} of records) {
+      pending += count;
+      const div = document.createElement("div");
+      div.className = "shopping-list-card";
+      div.dataset.id=id; div.dataset.name=data.name || "Lista"; div.dataset.template=data.templateId || "";
+      const template = SHOPPING_LIST_TEMPLATES[data.templateId];
+      const icon = data.icon || template?.icon || "🛒";
+      const logo = template?.logo;
+      const color = /^#[0-9a-f]{6}$/i.test(data.color || "") ? data.color : "#4CAF50";
+      div.dataset.color=color;
+      div.innerHTML = `<div class="list-row" style="--list-color:${color}">
+        ${logo ? `<img class="shopping-list-store-icon" src="${logo}" alt="" aria-hidden="true" loading="lazy">` : `<span class="shopping-list-store-icon" aria-hidden="true">${escapeShoppingText(icon)}</span>`}
+        <h3 class="list-name">${escapeShoppingText(data.name || "Lista")}</h3>
+        <span class="shopping-list-count ${count===0?"is-empty":""}">${count} ${count===1?"producto":"productos"}</span>
+        <div class="list-actions"><button class="archiveListBtn subtle-save-list" data-id="${escapeShoppingText(id)}" aria-label="Guardar lista para reutilizar" title="Guardar lista"><span aria-hidden="true">⌑</span></button><button class="deleteListBtn" data-id="${escapeShoppingText(id)}" aria-label="Eliminar lista">🗑</button></div>
       </div>`;
-    fragment.appendChild(div);
+      fragment.append(div);
+    }
+    listsContainer.replaceChildren(fragment);
+    const summary=document.getElementById("dashboardShoppingSummary");
+    summary.innerHTML=`<strong>${pending}</strong><span>${pending===1?"producto pendiente":"productos pendientes"}</span>`;
+    if (!shoppingArchiveModal.classList.contains("hidden")) loadShoppingArchive().catch(console.warn);
+  } catch (error) {
+    if (!active()) return;
+    console.error("Error cargando listas:",error);
+    document.getElementById("dashboardShoppingSummary").innerHTML='<strong>—</strong><span>sin datos disponibles</span>';
+    if (!listsContainer.children.length) listsContainer.innerHTML='<p class="hub-empty">No se han podido cargar las listas.</p>';
   }
-
-  // No reemplazar la vista si entretanto se inició otra carga o cambió el hogar.
-  if (loadVersion !== shoppingListsLoadVersion || householdId !== currentHouseholdId) return;
-  listsContainer.replaceChildren(fragment);
-  loadShoppingArchive().catch(error => console.warn("No se pudo cargar el archivo de listas:", error));
 }
 
 // Mantener actualizado el contador cuando se añade o elimina un producto.
@@ -1589,11 +1228,37 @@ window.addEventListener("micasa:shopping-updated", () => { loadShoppingLists(); 
    ARCHIVO DE LISTAS GUARDADAS / REUTILIZABLES
 ===================================================== */
 const shoppingArchiveList = document.getElementById("shoppingArchiveList");
+const shoppingArchiveModal = document.getElementById("shoppingArchiveModal");
+const openShoppingArchiveBtn = document.getElementById("openShoppingArchiveBtn");
 let editingShoppingArchiveId = null;
+let archiveLoadVersion = 0;
+
+function showShoppingArchive() {
+  shoppingArchiveModal.classList.remove("hidden");
+  shoppingArchiveList.innerHTML = '<p class="shopping-archive-empty">Cargando listas…</p>';
+  loadShoppingArchive().catch(error => {
+    console.warn("No se pudo cargar el archivo:",error);
+    shoppingArchiveList.innerHTML = '<p class="shopping-archive-empty">No se han podido cargar las listas. Cierra y vuelve a abrir para reintentar.</p>';
+  });
+}
+function closeShoppingArchive() {
+  ++archiveLoadVersion;
+  shoppingArchiveModal.classList.add("hidden");
+  openShoppingArchiveBtn.focus();
+}
+openShoppingArchiveBtn.addEventListener("click", showShoppingArchive);
+document.getElementById("closeShoppingArchiveBtn").addEventListener("click", closeShoppingArchive);
+shoppingArchiveModal.addEventListener("click", event => { if (event.target === shoppingArchiveModal) closeShoppingArchive(); });
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && !shoppingArchiveModal.classList.contains("hidden")) closeShoppingArchive();
+});
 
 async function loadShoppingArchive() {
   if (!shoppingArchiveList || !window.currentHouseholdId) return;
-  const snap = await getDocs(query(collection(db, "shoppingLists"), where("householdId", "==", window.currentHouseholdId)));
+  const household = window.currentHouseholdId;
+  const version = ++archiveLoadVersion;
+  const snap = await getDocs(query(collection(db, "shoppingLists"), where("householdId", "==", household)));
+  if (version !== archiveLoadVersion || household !== window.currentHouseholdId) return;
   const archivedDocs = snap.docs.filter(item => item.data().archived === true);
   if (!archivedDocs.length) {
     shoppingArchiveList.innerHTML = '<p class="shopping-archive-empty">Todavía no tienes listas guardadas.</p>';
@@ -1609,15 +1274,15 @@ async function loadShoppingArchive() {
       <div class="shopping-archive-actions"><button type="button" class="reuseShoppingArchive" data-id="${item.id}">Reutilizar</button><button type="button" class="editShoppingArchive" data-id="${item.id}" aria-label="Editar lista">✎</button><button type="button" class="deleteShoppingArchive" data-id="${item.id}" aria-label="Borrar lista">🗑</button></div>
     </article>`;
   }));
-  shoppingArchiveList.innerHTML = cards.join("");
+  if (version === archiveLoadVersion && household === window.currentHouseholdId) shoppingArchiveList.innerHTML = cards.join("");
 }
 
 async function saveListToArchive(listId) {
   const listSnap = await getDoc(doc(db, "shoppingLists", listId));
   if (!listSnap.exists()) throw new Error("La lista ya no existe.");
-  const listData = listSnap.data();
   await updateDoc(doc(db, "shoppingLists", listId), { archived: true, archivedAt: serverTimestamp() });
-  await loadShoppingArchive();
+  window.dispatchEvent(new CustomEvent("micasa:shopping-updated"));
+  window.dispatchEvent(new CustomEvent("micasa:shopping-lists-updated"));
   alert("Lista guardada. Ya puedes reutilizarla cuando quieras.");
 }
 
@@ -1633,7 +1298,8 @@ shoppingArchiveList?.addEventListener("click", async event => {
       for (const productDoc of productsSnap.docs) {
         await updateDoc(doc(db, "shoppingLists", reuse.dataset.id, "products", productDoc.id), { completed: false });
       }
-      await loadShoppingLists();
+      closeShoppingArchive();
+      window.dispatchEvent(new CustomEvent("micasa:shopping-updated"));
       window.dispatchEvent(new CustomEvent("micasa:shopping-lists-updated"));
       alert("La lista guardada vuelve a tus listas activas, con todos sus productos pendientes.");
     } else if (edit) {
@@ -1644,6 +1310,7 @@ shoppingArchiveList?.addEventListener("click", async event => {
       document.getElementById("archiveEditName").value = data.name || "";
       const productsSnap = await getDocs(collection(db, "shoppingLists", edit.dataset.id, "products"));
       document.getElementById("archiveEditProducts").value = productsSnap.docs.map(productDoc => { const p = productDoc.data(); return `${p.name || ""} | ${p.qty ?? "1"} | ${p.price ?? 0}`; }).join("\n");
+      shoppingArchiveModal.classList.add("hidden");
       document.getElementById("editShoppingArchiveModal").classList.remove("hidden");
     } else if (remove) {
       if (!confirm("¿Quieres borrar definitivamente esta lista guardada?")) return;
@@ -1674,7 +1341,7 @@ document.getElementById("saveShoppingArchiveEdit")?.addEventListener("click", as
     for (const product of products) await addDoc(collection(db, "shoppingLists", editingShoppingArchiveId, "products"), { ...product, completed: false, createdAt: serverTimestamp() });
     document.getElementById("editShoppingArchiveModal").classList.add("hidden");
     editingShoppingArchiveId = null;
-    await loadShoppingArchive();
+    showShoppingArchive();
   } catch (error) {
     console.error("Error guardando cambios de lista archivada:", error);
     alert("No se han podido guardar los cambios.");
@@ -1683,33 +1350,30 @@ document.getElementById("saveShoppingArchiveEdit")?.addEventListener("click", as
 document.getElementById("cancelShoppingArchiveEdit")?.addEventListener("click", () => {
   document.getElementById("editShoppingArchiveModal").classList.add("hidden");
   editingShoppingArchiveId = null;
+  showShoppingArchive();
 });
 
 /* =====================================================
    ABRIR LISTA
 ===================================================== */
 
-function openList(listId) {
-
+function openList(listId, card) {
   currentListId = listId;
-  window.micasaGetCurrentListId = () => currentListId;
-
-  getDoc(doc(db, "shoppingLists", listId)).then(snapshot => {
-
-    const listName = snapshot.data().name;
-
-    const title = document.getElementById("currentListTitle");
-    title.textContent = "🛒 " + listName;
-    title.classList.remove("hidden");
-
-  });
-
-  document.getElementById("listsView")?.classList.add("hidden");
-  document.getElementById("productsView")?.classList.remove("hidden");
-
+  const template = SHOPPING_LIST_TEMPLATES[card?.dataset.template];
+  const mark = document.getElementById("ticketStoreMark");
+  mark.replaceChildren();
+  if (template?.logo) {
+    const image=document.createElement("img"); image.src=template.logo; image.alt=""; mark.append(image);
+  } else mark.textContent="🛒";
+  document.getElementById("currentListTitle").textContent=card?.dataset.name || "Lista de la compra";
+  document.querySelector(".shopping-ticket").style.setProperty("--ticket-accent",card?.dataset.color || "#1764e8");
+  document.getElementById("shoppingScreenTitle").classList.add("hidden");
+  document.querySelector(".shopping-header").classList.add("hidden");
+  document.getElementById("listsView").classList.add("hidden");
+  document.getElementById("productsView").classList.remove("hidden");
+  window.scrollTo(0,0);
   loadProducts();
 }
-
 
 /* =====================================================
    CLICK EN LISTAS (ABRIR / BORRAR)
@@ -1738,7 +1402,7 @@ listsContainer?.addEventListener("click", async (e) => {
   // 🔥 Si se pulsa cualquier parte del bloque
   const card = e.target.closest(".shopping-list-card");
   if (card) {
-    openList(card.dataset.id);
+    openList(card.dataset.id,card);
     listsContainer.classList.add("hidden");
   }
 
@@ -1806,8 +1470,8 @@ const backToListsBtn = document.getElementById("backToListsBtn");
 
   document.getElementById("productsView")?.classList.add("hidden");
   document.getElementById("listsView")?.classList.remove("hidden");
-
-  document.getElementById("currentListTitle")?.classList.add("hidden");
+  document.querySelector(".shopping-header")?.classList.remove("hidden");
+  document.getElementById("shoppingScreenTitle")?.classList.remove("hidden");
 
   // 🔥 IMPORTANTE: mostrar el contenedor de listas
   const listsContainer = document.getElementById("listsContainer");
@@ -1832,173 +1496,79 @@ const backToListsBtn = document.getElementById("backToListsBtn");
 ===================================================== */
 
 function escapeShoppingText(value = "") { return String(value).replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch])); }
-function getShoppingProductIcon(name = "") {
-  const n = name.toLocaleLowerCase("es");
-  const rules = [
-    [/leche|yogur|queso|nata|mantequilla|huevo/,"🥛"],[/pan|barra|baguette|tostada/,"🥖"],
-    [/tomate|lechuga|zanahoria|patata|cebolla|ajo|pimiento|fruta|manzana|plátano|platano|verdura|pepino|calabacín|calabacin/,"🥦"],
-    [/pollo|carne|ternera|cerdo|pavo|filete/,"🥩"],[/pescado|salmón|salmon|merluza|atún|atun|gamba/,"🐟"],
-    [/arroz|pasta|macarrón|macarron|espagueti|harina|legumbre|lenteja|garbanzo/,"🍝"],
-    [/agua|zumo|refresco|bebida/,"🧃"],[/café|cafe|té|te|infusión|infusion/,"☕"],
-    [/limpieza|detergente|lejía|lejia|lavavajillas|suavizante/,"🧽"],[/papel|pañal|panal|higiénico|higienico/,"🧻"],
-    [/galleta|chocolate|dulce|snack|patata frita/,"🍪"],[/aceite|vinagre|sal|especia|salsa/,"🫙"]
-  ];
-  return rules.find(([pattern]) => pattern.test(n))?.[1] || "🛍️";
-}
-
 let unsubscribeProducts = null;
+const money = new Intl.NumberFormat("es-ES",{style:"currency",currency:"EUR"});
+const ticketList = document.getElementById("shoppingList");
 
 function loadProducts() {
-
-  if (!currentListId) return;
-
-  const list = document.getElementById("shoppingList");
-  if (!list) return;
-
-  // 🔥 Si ya había un listener, lo eliminamos
-  if (unsubscribeProducts) {
-    unsubscribeProducts();
-  }
-
- const q = query(
-  collection(db, "shoppingLists", currentListId, "products"),
-  orderBy("completed", "asc"),
-  orderBy("createdAt", "desc")
-);
-
-
-unsubscribeProducts = onSnapshot(q, (snapshot) => {
-
-  list.innerHTML = "";
-
-  // 👇 CREAMOS EL ARRAY DE PRODUCTOS
-  const products = [];
-
-  snapshot.forEach(docu => {
-    const data = docu.data();
-    products.push(data); // 👈 añadimos cada producto al array
-
-    const li = document.createElement("li");
-    li.classList.add("shopping-item");
-
-    const completedClass = data.completed ? "completed" : "";
-
-    const productIcon = getShoppingProductIcon(data.name || "");
-    const qtyText = /^[\d.,]+$/.test(String(data.qty ?? "")) ? `${data.qty}x ` : `${escapeShoppingText(data.qty ?? "1")} `;
-    li.innerHTML = `
-      <div class="shopping-product-main">
-        <span class="shopping-product-icon" aria-hidden="true">${productIcon}</span>
-        <span class="${completedClass}">${qtyText}${escapeShoppingText(data.name || "Producto")}</span>
-      </div>
-
-      <div class="product-actions">
-        <button class="toggleCompleteBtn" data-id="${docu.id}">
-          ✔
-        </button>
-
-        <button class="deleteProductBtn" data-id="${docu.id}">
-          🗑
-        </button>
-      </div>
-    `;
-
-    list.appendChild(li);
-  });
-
-  calculateTotal();
-
-  // 👇 AHORA SÍ EXISTE "products"
-  checkIfListCompleted(products);
-
-});
-
-
-  // Delegación de eventos
-  list.onclick = async (e) => {
-
-    const toggleBtn = e.target.closest(".toggleCompleteBtn");
-    if (toggleBtn) {
-
-      const productId = toggleBtn.dataset.id;
-
-      const productRef = doc(
-        db,
-        "shoppingLists",
-        currentListId,
-        "products",
-        productId
-      );
-
-      const snap = await getDoc(productRef);
-      const currentStatus = snap.data().completed || false;
-
-      await updateDoc(productRef, {
-        completed: !currentStatus
-      });
-      window.dispatchEvent(new CustomEvent("micasa:shopping-updated"));
+  const listId = currentListId;
+  if (!listId) return;
+  if (unsubscribeProducts) unsubscribeProducts();
+  ticketList.setAttribute("aria-busy","true");
+  ticketList.innerHTML='<li class="ticket-empty">Cargando productos…</li>';
+  document.getElementById("ticketProgressText").textContent="Cargando productos…";
+  document.getElementById("totalPrice").textContent="—";
+  const progress=document.getElementById("ticketProgress");
+  progress.setAttribute("aria-valuenow","0"); progress.firstElementChild.style.width="0%";
+  let wasComplete=false;
+  unsubscribeProducts=onSnapshot(collection(db,"shoppingLists",listId,"products"),snapshot=>{
+    if (listId!==currentListId) return;
+    const products=snapshot.docs.map(record=>({...record.data(),id:record.id})).sort(compareProducts);
+    const summary=summarizeProducts(products);
+    const fragment=document.createDocumentFragment();
+    for (const product of products) {
+      const name=String(product.name || "Producto");
+      const qty=String(product.qty ?? "1");
+      const qtyLabel = /^\d+(?:[.,]\d+)?$/.test(qty) ? qty+" ud." : qty;
+      const unit=Number(product.price)||0;
+      const numericQty=Number.isFinite(Number(product.qty));
+      const total=productLineTotal(product);
+      const li=document.createElement("li");
+      li.className="shopping-item ticket-item" + (product.completed?" is-completed":"");
+      // Precio unitario y cantidad se conservan; el total se calcula sin una segunda consulta.
+      li.innerHTML=`<button type="button" class="toggleCompleteBtn ticket-check" data-id="${escapeShoppingText(product.id)}" aria-pressed="${product.completed===true}" aria-label="${product.completed?"Volver a pendiente":"Marcar comprado"}: ${escapeShoppingText(name)}"><span aria-hidden="true">${product.completed?"✓":""}</span></button>
+        <div class="ticket-product"><strong>${escapeShoppingText(name)}</strong><small>${escapeShoppingText(qtyLabel)}${unit>0?" · "+money.format(unit)+"/ud.":""}</small></div>
+        <span class="ticket-line-price">${unit>0&&numericQty?money.format(total):"—"}</span>
+        <button type="button" class="deleteProductBtn ticket-delete" data-id="${escapeShoppingText(product.id)}" aria-label="Eliminar ${escapeShoppingText(name)}" title="Eliminar producto"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-1 14H7L6 7m4 4v6m4-6v6"/></svg></button>`;
+      fragment.append(li);
     }
-
-    const deleteBtn = e.target.closest(".deleteProductBtn");
-    if (deleteBtn) {
-
-      const productId = deleteBtn.dataset.id;
-
-      await deleteDoc(
-        doc(db, "shoppingLists", currentListId, "products", productId)
-      );
-      window.dispatchEvent(new CustomEvent("micasa:shopping-updated"));
+    if (!products.length) {
+      const empty=document.createElement("li"); empty.className="ticket-empty"; empty.textContent="Añade el primer producto de tu lista."; fragment.append(empty);
     }
-  };
-}
-
-/* =PRODUCTOS COMPLETADOS*/
-function checkIfListCompleted(products) {
-  if (products.length === 0) return;
-
-  const allDone = products.every(p => p.completed === true);
-
-  if (allDone) {
-    document.getElementById("completedModal").classList.remove("hidden");
-  }
-}
-
-document.getElementById("closeCompletedModal").addEventListener("click", () => {
-  document.getElementById("completedModal").classList.add("hidden");
-});
-
-   
-/* =====================================================
-   CALCULAR TOTAL (CORREGIDO)
-===================================================== */
-
-async function calculateTotal() {
-
-  if (!currentListId) return;
-
-  const totalElement = document.getElementById("totalPrice");
-  if (!totalElement) return;
-
-  const snap = await getDocs(
-    collection(db, "shoppingLists", currentListId, "products")
-  );
-
-  let total = 0;
-
-  snap.forEach(docu => {
-
-    const data = docu.data();
-
-    const qty = Number(data.qty) || 0;
-    const price = Number(data.price) || 0;
-
-    total += qty * price;
-
+    ticketList.replaceChildren(fragment);
+    ticketList.setAttribute("aria-busy","false");
+    const {completed,count}=summary;
+    const percent=count?Math.round(completed/count*100):0;
+    document.getElementById("ticketProgressText").textContent=count?`${completed} de ${count} ${count===1?"comprado":"comprados"} · ${count-completed} ${count-completed===1?"pendiente":"pendientes"}`:"0 productos";
+    progress.setAttribute("aria-valuenow",String(percent)); progress.firstElementChild.style.width=percent+"%";
+    document.getElementById("totalPrice").textContent=money.format(summary.total);
+    const allDone=count>0 && completed===count;
+    if (allDone&&!wasComplete&&!document.getElementById("compraScreen").classList.contains("hidden")) document.getElementById("completedModal").classList.remove("hidden");
+    wasComplete=allDone;
+  },error=>{
+    if(listId!==currentListId)return;
+    console.error("Error consultando productos:",error);
+    ticketList.innerHTML='<li class="ticket-empty">No se han podido cargar los productos. Vuelve a abrir la lista.</li>';
+    ticketList.setAttribute("aria-busy","false");
   });
-
-  totalElement.textContent = "Total: " + total.toFixed(2) + " €";
 }
 
-
+ticketList.addEventListener("click",async event=>{
+  const button=event.target.closest(".toggleCompleteBtn,.deleteProductBtn");
+  const listId=currentListId;
+  if(!button||!listId||button.disabled)return;
+  button.disabled=true;
+  const ref=doc(db,"shoppingLists",listId,"products",button.dataset.id);
+  try {
+    if(button.classList.contains("toggleCompleteBtn")){
+      const snap=await getDoc(ref);
+      if(snap.exists()) await updateDoc(ref,{completed:!snap.data().completed});
+    } else await deleteDoc(ref);
+    window.dispatchEvent(new CustomEvent("micasa:shopping-updated"));
+  } catch(error) {console.error("Error actualizando producto:",error);alert("No se ha podido actualizar el producto.");}
+  finally {button.disabled=false;}
+});
+document.getElementById("closeCompletedModal").addEventListener("click",()=>document.getElementById("completedModal").classList.add("hidden"));
 
 /* =====================================================
    AÑADIR PRODUCTO
@@ -2045,13 +1615,11 @@ saveProductBtn?.addEventListener("click", async () => {
   );
 
   nameInput.value = "";
-  qtyInput.value = "";
+  qtyInput.value = "1";
   priceInput.value = "";
 
   addProductModal.classList.add("hidden");
 
-  loadProducts();
-  calculateTotal();
   window.dispatchEvent(new CustomEvent("micasa:shopping-updated"));
 });
   // ======================================================
@@ -2183,143 +1751,17 @@ addTaskBtn.addEventListener("click", async () => {
 //  DASHBOARD HOME (TIEMPO REAL)
 // ======================================================
 
-function loadHomeDashboardRealtime() {
-
-  if (!currentHouseholdId) return;
-
-  const todayList = document.getElementById("homeTodayEvents");
-  const weekList = document.getElementById("homeWeekEvents");
-  const tasksList = document.getElementById("homeTasks");
-  const noTodayMsg = document.getElementById("noTodayEventsMsg");
-
-  todayList.innerHTML = "";
-  weekList.innerHTML = "";
-  tasksList.innerHTML = "";
-
-  const today = new Date();
-  today.setHours(0,0,0,0);
-
-// 🔥 FIN DE LA SEMANA ACTUAL (domingo 23:59)
-const weekEnd = new Date(today);
-const dayOfWeek = weekEnd.getDay(); // 0 = domingo
-const daysUntilSunday = (7 - dayOfWeek) % 7;
-
-weekEnd.setDate(weekEnd.getDate() + daysUntilSunday);
-weekEnd.setHours(23,59,59,999);
-
-  let todayEventsFound = false;
-
-  // 🔥 LISTENER EN TIEMPO REAL PARA EVENTOS
-  onSnapshot(
-    collection(db, "households", currentHouseholdId, "events"),
-    (snapshot) => {
-
-      todayList.innerHTML = "";
-      weekList.innerHTML = "";
-
-      todayEventsFound = false;
-
-      snapshot.forEach(docu => {
-
-        const ev = docu.data();
-       const evDate = new Date(ev.date);
-        evDate.setHours(0,0,0,0); // 🔥 IMPORTANTE
-
-        // 🎯 HOY
-        if (evDate.toDateString() === today.toDateString()) {
-
-          todayEventsFound = true;
-
-        const li = document.createElement("li");
-
-li.classList.add("dashboard-event-item");
-li.textContent = `${ev.time} - ${ev.shortTitle || ev.description}`;
-
-// 🔥 HACER CLICABLE
-li.addEventListener("click", async () => {
-
-  const eventSnap = await getDoc(
-    doc(db, "households", currentHouseholdId, "events", docu.id)
-  );
-
-  const eventData = eventSnap.data();
-
-  openEventDetails({
-    id: docu.id,
-    startStr: `${eventData.date}T${eventData.time}`,
-    extendedProps: {
-      description: eventData.description,
-      category: eventData.category
-    }
-  });
-
-});
-
-todayList.appendChild(li);
-}
-
-        // 🎯 ESTA SEMANA
-       // 🎯 FUTUROS DE ESTA SEMANA (sin incluir hoy)
-if (
-  evDate > today &&
-  evDate <= weekEnd
-) {
-
-          const li = document.createElement("li");
-          li.textContent = `${ev.date} - ${ev.shortTitle || ev.description}`;
-          weekList.appendChild(li);
-        }
-
-      });
-
-      // Mostrar / ocultar mensaje
-      if (!todayEventsFound) {
-        noTodayMsg.classList.remove("hidden");
-      } else {
-        noTodayMsg.classList.add("hidden");
-      }
-
-    }
-  );
-
-// 🔥 LISTENER EN TIEMPO REAL PARA TAREAS
-  onSnapshot(
-    collection(db, "households", currentHouseholdId, "tasks"),
-    (snapshot) => {
-
-      tasksList.innerHTML = "";
-
-      snapshot.forEach(docu => {
-
-        const task = docu.data();
-
-        if (!task.completed) {
-
-          const li = document.createElement("li");
-          li.textContent = task.title;
-
-          tasksList.appendChild(li);
-        }
-
-      });
-
-    }
-  );
-
-}
-
-
 const memberTab = document.getElementById("memberTab");
 const memberDropdown = document.getElementById("memberDropdown");
 
-memberTab.addEventListener("click", () => {
-  memberDropdown.classList.toggle("show");
+memberTab?.addEventListener("click", () => {
+  memberDropdown?.classList.toggle("show");
 });
 
 // Cerrar al pulsar fuera
 document.addEventListener("click", (e) => {
   if (!e.target.closest("#memberTab") && !e.target.closest("#memberDropdown")) {
-    memberDropdown.classList.remove("show");
+    memberDropdown?.classList.remove("show");
   }
 });
 
@@ -2331,6 +1773,18 @@ document.addEventListener("click", (e) => {
   showLogin();
 
 });
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
