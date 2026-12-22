@@ -1,6 +1,5 @@
-import { auth, db } from "../firebase.js";
-import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
-import { doc, getDoc, setDoc } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+import { db } from "../firebase.js";
+import { doc, setDoc } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 
 const $ = id => document.getElementById(id);
 const DEFAULTS = {eventsToday:true,eventsWeek:true,tasks:true,workNotes:true,meals:true,work:true,family:true,shopping:true};
@@ -64,21 +63,17 @@ function persist(){
   if(!uid) return;
   saveQueue=saveQueue.then(()=>setDoc(doc(db,"users",uid),{preferences:snapshot},{merge:true})).catch(err=>console.warn("No se pudieron sincronizar tus preferencias:",err));
 }
-async function loadForUser(user){
-  currentUid=user?.uid || null;
-  if(!user){preferences=normalize({});applyTheme(preferences.theme);applyDashboard();return;}
+function loadForProfile(uid,profile={}) {
+  currentUid=uid||null;
   let cached={};
-  try{cached=JSON.parse(localStorage.getItem(localKey(currentUid))||"{}");}catch{}
-  preferences=normalize(cached); applyTheme(preferences.theme); applyDashboard();
-  try{
-    const snap=await getDoc(doc(db,"users",currentUid));
-    if(snap.exists()) preferences=normalize(snap.data().preferences || {});
-    applyTheme(preferences.theme); applyDashboard();
-    localStorage.setItem(localKey(currentUid),JSON.stringify(preferences));
-  }catch(err){console.warn("Se mantienen las preferencias locales hasta poder sincronizarlas:",err);}
+  if(currentUid){try{cached=JSON.parse(localStorage.getItem(localKey(currentUid))||"{}");}catch{}}
+  preferences=normalize(currentUid?(profile.preferences || cached):{});
+  applyTheme(preferences.theme);applyDashboard();
+  if(currentUid){try{localStorage.setItem(localKey(currentUid),JSON.stringify(preferences));}catch{}}
 }
+window.addEventListener("micasa:session-profile",event=>loadForProfile(event.detail?.uid,event.detail?.profile));
+window.addEventListener("micasa:household-cleared",()=>loadForProfile(null));
 
 $("darkModeToggle")?.addEventListener("change",event=>{preferences.theme=event.target.checked?"dark":"light";applyTheme(preferences.theme);persist();});
 $("resetDashboardSettings")?.addEventListener("click",()=>{preferences.sections={...DEFAULTS};preferences.order=[...DEFAULT_ORDER];applyDashboard();persist();});
-onAuthStateChanged(auth, user=>{loadForUser(user).catch(err=>console.error("Error cargando preferencias personales",err));});
 
