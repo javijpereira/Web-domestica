@@ -158,6 +158,7 @@ function intentOf(t) {
   if (/\b(que hay en|que tenemos en|que falta en|que queda en|lista de la compra|lista de mercadona|ver la compra|productos de la lista)\b/.test(t)) return "shopping_read";
   if (/\b(anade|agrega|mete|apunta|incluye|pon|comprame|comprar)\b/.test(t) && /\b(lista|compra|mercadona|supermercado|kilo|litro|filetes|tomates|leche|pan)\b/.test(t)) return "shopping_add";
   if (/\b(cena|cenar|comida|comer|almuerzo|desayuno|menu|menus|que comemos|que cenamos)\b/.test(t)) return "menu";
+  if (/\b(anade|agrega|mete|apunta|crea|crear|nuevo|nueva)\b/.test(t) && /\b(evento|eventos|cita)\b/.test(t)) return "create_event";
   if (/\b(agenda|evento|eventos|cita|tenemos algo|que tenemos|que hay)\b/.test(t)) return "agenda";
   if (/\b(libra|libr(e|a)|descansa|descanso|dias libres|turno|trabaja|trabajar|horario laboral)\b/.test(t)) return "work";
   if (/\b(resumen|que tenemos hoy|que tenemos esta semana|plan de hoy|planificacion)\b/.test(t)) return "overview";
@@ -202,7 +203,7 @@ async function runCommand(rawText) {
         case "create_event": result=prepareEvent(request,t); break;
         default:
           if (isFollowUp(t) && context.lastIntent==="work") result=await answerWork(request,t);
-          else result="Puedo consultar y cruzar compras, agenda, turnos y menús. Prueba: «¿Qué tiene Javi esta semana?» o «añade filetes a Mercadona».";
+          else result="Puedo consultar y cruzar compras, eventos, turnos y menús. Prueba: «¿Qué tiene Javi esta semana?» o «añade filetes a Mercadona».";
       }
       if(result) answers.push(result);
       if(intent) context.lastIntent=intent;
@@ -259,7 +260,7 @@ async function answerWork(raw,t) {
   return `${context.personName} libra ${labels.length===1?"el ":"los días "}${labels.join(", ")}.`;
 }
 async function answerAgenda(raw,t) {
-  const hid=householdId(); if(!hid) return "Inicia sesión para consultar la agenda.";
+  const hid=householdId(); if(!hid) return "Inicia sesión para consultar el calendario.";
   const snap=await getDocs(collection(db,"households",hid,"events"));
   let range=dateRangeFromText(t);
   if(!range) range={start:dateAtMidnight(new Date()),end:dateAtMidnight(new Date())};
@@ -268,7 +269,7 @@ async function answerAgenda(raw,t) {
     const d=new Date(`${e.date}T00:00:00`); return d>=range.start&&d<=range.end;
   }).sort((a,b)=>`${a.date} ${a.time||""}`.localeCompare(`${b.date} ${b.time||""}`));
   const period=range.start.getTime()===range.end.getTime()?dateLabel(range.start):`del ${dateLabel(range.start)} al ${dateLabel(range.end)}`;
-  if(!events.length) return `No tenéis eventos apuntados en la agenda ${period}.`;
+  if(!events.length) return `No tenéis eventos apuntados en el calendario ${period}.`;
   return `Tenéis ${events.length} ${events.length===1?"evento":"eventos"} ${period}: ${events.slice(0,8).map(e=>`${e.shortTitle||e.description||"Evento"}, ${dateLabel(new Date(`${e.date}T00:00:00`))}${e.time?` a las ${e.time}`:""}`).join("; ")}${events.length>8?". Hay más eventos":""}.`;
 }
 async function answerMenu(raw,t) {
@@ -338,11 +339,9 @@ function prepareEvent(raw,t) {
   const time=tm?`${String(+tm[1]).padStart(2,"0")}:${tm[2]||"00"}`:"09:00";
   const title=raw.replace(/^.*?\b(?:añade(?:me)?|anade(?:me)?|crea|crear|apunta|nuevo evento|evento)\b\s*/i,"")
     .replace(/\s+el\s+.+$/i,"").replace(/\s+(?:mañana|manana|hoy)\b.*$/i,"").replace(/\s+(?:a las|a la)\s+\d{1,2}(?::\d{2})?.*$/i,"").trim()||"Nuevo evento";
-  if($("eventDate"))$("eventDate").value=dateKey(date);
-  if($("eventTime"))$("eventTime").value=time;
-  if($("eventShortTitle"))$("eventShortTitle").value=title;
-  document.querySelector('[data-screen="agendaScreen"]')?.click();
-  $("eventModal")?.classList.remove("hidden");
+  if (!window.micasaOpenAddEvent) return "El editor de eventos todavía no está disponible.";
+  window.micasaNavigateTo?.("calendarScreen");
+  window.micasaOpenAddEvent(dateKey(date),{time,title,description:title});
   return `He preparado «${title}» para el ${dateLabel(date)} a las ${time}. Revísalo y pulsa Guardar para confirmarlo.`;
 }
 
@@ -368,9 +367,11 @@ $("voiceStartBtn")?.addEventListener("click",()=>{
 });
 window.addEventListener("micasa:household-ready",()=>{
   $("voiceAssistant")?.classList.remove("hidden");
-  if(status)status.textContent="Asistente listo. Puedo cruzar compras, agenda, turnos y menús. Recuerdo el contexto de la conversación.";
+  if(status)status.textContent="Asistente listo. Puedo cruzar compras, eventos, turnos y menús. Recuerdo el contexto de la conversación.";
 });
 onAuthStateChanged(auth,user=>{if(!user)$("voiceAssistant")?.classList.add("hidden");});
+
+
 
 
 
