@@ -1,8 +1,11 @@
 console.log("Calendario laboral iniciado");
 
 import { db } from "../firebase.js";
-import { doc, setDoc, getDoc, getDocs, deleteDoc, collection } 
+import { doc, setDoc, getDoc, getDocs, deleteDoc, collection, writeBatch } 
 from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+
+import { spanishCalendar, localDateKey } from "./calendar-ui.js";
+import { workCategories, summarizeWorkDays, validQuota } from "./work-summary.js";
 
 // El calendario usa la instancia importada directamente; no depende del orden
 // de inicialización de window.db en otros módulos.
@@ -25,154 +28,66 @@ window.currentEditingTemplate = null;
 
 // ======================================================
 
-function contrastTextColor(hex) {
-  const value = String(hex || "").replace("#", "");
-  if (!/^[0-9a-f]{6}$/i.test(value)) return "#ffffff";
-  const channels = [0,2,4].map(i => parseInt(value.slice(i,i+2),16) / 255).map(v => v <= .03928 ? v / 12.92 : Math.pow((v + .055) / 1.055, 2.4));
-  const luminance = .2126 * channels[0] + .7152 * channels[1] + .0722 * channels[2];
-  return luminance > .48 ? "#263246" : "#ffffff";
-}
-
-function formatLocalDate(date){
-  const y = date.getFullYear();
-  const m = String(date.getMonth()+1).padStart(2,"0");
-  const d = String(date.getDate()).padStart(2,"0");
-  return `${y}-${m}-${d}`;
-}
-
 // ======================================================
 // PINTAR DÍA (SEGURO)
 // ======================================================
 
-function repaintDay(date) {
-
-  const calendarEl = document.getElementById("workCalendar");
-  if(!calendarEl) return;
-
-  const cellEls = calendarEl.querySelectorAll('.fc-daygrid-day[data-date="'+date+'"]');
+function paintWorkCell(cell, date) {
+  cell.querySelectorAll(".work-bg,.work-text,.work-note-indicator,.work-cell-content").forEach(el => el.remove());
   const data = window.workDaysCache[date];
-  const shifts = Array.from(new Map((data?.shifts || []).map(shift => {
-    const key = `${String(shift.name || "").trim().toLocaleLowerCase("es")}|${String(shift.color || "").toLowerCase()}`;
-    return [key, shift];
-  })).values());
-
-  cellEls.forEach(cell => {
-
-    cell.querySelectorAll('.work-bg, .work-text, .work-note-indicator').forEach(el => el.remove());
-
-    if(!data) return;
-
-    cell.style.position = "relative";
-
-    const bg = document.createElement("div");
-    bg.className = "work-bg";
-    bg.style.position = "absolute";
-    bg.style.inset = "0";
-    bg.style.borderRadius = "6px";
-    bg.style.zIndex = "0";
-    bg.style.pointerEvents = "none";
-
-    const text = document.createElement("div");
-    text.className = "work-text";
-    text.style.position = "absolute";
-    text.style.top = "50%";
-    text.style.left = "50%";
-    text.style.transform = "translate(-50%, -50%)";
-    text.style.width = "100%";
-    text.style.fontSize = "7px";
-    text.style.fontWeight = "600";
-    text.style.textAlign = "center";
-    text.style.color = shifts.length === 1 ? contrastTextColor(shifts[0].color) : "#fff";
-    text.style.zIndex = "2";
-    text.style.pointerEvents = "none";
-
-// Indicador visible para los días que contienen una nota.
-    if (data.note) {
-      const noteBadge = document.createElement("span");
-      noteBadge.className = "work-note-indicator";
-      noteBadge.textContent = "📝";
-      noteBadge.title = data.note;
-      noteBadge.setAttribute("aria-label", "Este día tiene una nota");
-      noteBadge.style.position = "absolute";
-      noteBadge.style.right = "3px";
-      noteBadge.style.bottom = "2px";
-      noteBadge.style.fontSize = "11px";
-      noteBadge.style.lineHeight = "1";
-      noteBadge.style.zIndex = "3";
-      noteBadge.style.pointerEvents = "none";
-      cell.appendChild(noteBadge);
+  if (!data || cell.classList.contains("fc-day-other")) return;
+  const frame = cell.querySelector(".fc-daygrid-day-frame");
+  if (!frame) return;
+  const content = document.createElement("div");
+  content.className = "work-cell-content";
+  const shifts = Array.from(new Map((data.shifts || []).map(shift => [
+    `${String(shift.name || "").trim().toLocaleLowerCase("es")}|${String(shift.color || "").toLowerCase()}`, shift
+  ])).values()).filter(shift => shift.name);
+  shifts.forEach(shift => {
+    const chip = document.createElement("span");
+    chip.className = "work-day-chip";
+    chip.style.setProperty("--shift-color", /^#[0-9a-f]{6}$/i.test(shift.color) ? shift.color : "#858b96");
+    const name = document.createElement("span");
+    name.className = "work-day-chip-name";
+    const fullName = String(shift.name).toLocaleLowerCase("es");
+    name.textContent = fullName;
+    chip.append(name);
+    if (fullName === "vacaciones") {
+      name.classList.add("work-chip-full");
+      const short = document.createElement("span");
+      short.className = "work-chip-short";
+      short.textContent = "vacac.";
+      short.setAttribute("aria-hidden", "true");
+      chip.append(short);
     }
-
-    if(shifts.length === 1){
-  const s = shifts[0];
-
-  bg.style.background = s.color;
-
-  text.innerHTML = String(s.name || "").toLocaleLowerCase("es") + "<br>" +
-    "<span style='font-size:10px'>" + 
-    (s.start && s.end ? s.start+"-"+s.end : "") +
-    "</span>";
-
-    } 
-else if(shifts.length === 2){
-
-  bg.style.background =
-    "linear-gradient(to bottom,"+
-    shifts[0].color+" 50%,"+
-    shifts[1].color+" 50%)";
-
-  const textTop = document.createElement("div");
-  textTop.className = "work-text";
-  textTop.style.position = "absolute";
-  textTop.style.top = "25%";
-  textTop.style.left = "50%";
-  textTop.style.transform = "translate(-50%, -50%)";
-  textTop.style.right = "2px";
-  textTop.style.fontSize = "7px";
-  textTop.style.fontWeight = "600";
-  textTop.style.textAlign = "center";
-  textTop.style.color = contrastTextColor(shifts[0].color);
-  textTop.style.zIndex = "2";
-  textTop.style.pointerEvents = "none";
-
-  textTop.textContent = String(shifts[0].name || "").toLocaleLowerCase("es");
-
-  const textBottom = document.createElement("div");
-  textBottom.className = "work-text";
-  textBottom.style.position = "absolute";
-  textBottom.style.bottom = "2px";
-  textBottom.style.top = "75%";
-  textBottom.style.left = "50%";
-  textBottom.style.transform = "translate(-50%, -50%)";
-  textBottom.style.fontSize = "7px";
-  textBottom.style.fontWeight = "600";
-  textBottom.style.textAlign = "center";
-  textBottom.style.color = contrastTextColor(shifts[1].color);
-  textBottom.style.zIndex = "2";
-  textBottom.style.pointerEvents = "none";
-
-  textBottom.textContent = String(shifts[1].name || "").toLocaleLowerCase("es");
-
-  cell.appendChild(bg);
-  cell.appendChild(textTop);
-  cell.appendChild(textBottom);
-
-  return;
-}
-   
-
-    if (!shifts.length && data.note) {
-      bg.style.background = "rgba(100, 116, 139, 0.18)";
-      text.textContent = "📝 NOTA";
-      text.style.color = "var(--text-color, #334155)";
-      text.style.fontSize = "9px";
+    if (shift.start && shift.end) {
+      const hours = document.createElement("small");
+      hours.textContent = `${shift.start}–${shift.end}`;
+      chip.append(hours);
     }
-
-    cell.appendChild(bg);
-    cell.appendChild(text);
-
+    chip.title = fullName + (shift.start && shift.end ? ` · ${shift.start}–${shift.end}` : "");
+    chip.setAttribute("aria-label",chip.title);
+    content.append(chip);
   });
+  if (data.note) {
+    const badge = document.createElement("span");
+    badge.className = "work-cell-note";
+    badge.textContent = "●";
+    badge.title = data.note;
+    badge.setAttribute("aria-label", "Nota: " + data.note);
+    content.append(badge);
+  }
+  frame.append(content);
+}
 
+function repaintDay(date) {
+  document.querySelectorAll("#workCalendar .fc-daygrid-day[data-date]").forEach(cell => {
+    if (cell.dataset.date === date) paintWorkCell(cell, date);
+  });
+}
+
+function repaintVisibleWorkDays() {
+  document.querySelectorAll("#workCalendar .fc-daygrid-day[data-date]").forEach(cell => paintWorkCell(cell, cell.dataset.date));
 }
 
 // ======================================================
@@ -181,100 +96,55 @@ else if(shifts.length === 2){
 
 function initWorkCalendar(){
   const calendarEl = document.getElementById("workCalendar");
-  if(!calendarEl) return;
+  if(!calendarEl || window.workCalendar || !window.FullCalendar) return;
 
-  window.workCalendar = new FullCalendar.Calendar(calendarEl,{
-    initialView:"dayGridMonth",
-    locale:"es",
-    firstDay:1,
-    height:"auto",
-    headerToolbar: {
-  left: "today",
-  center: "title",
-  right: "prev,next"
-},
-    selectable:true,
-    selectMirror:true,
-    editable:true,
-   
-
-    select:function(info){
-      if(!window.selectedWorkMember){
-        alert("Selecciona un miembro");
-        return;
-      }
-
-      const start = new Date(info.startStr);
-      const end = new Date(info.endStr);
+  window.workCalendar = new FullCalendar.Calendar(calendarEl, {
+    initialView: "dayGridMonth",
+    locale: spanishCalendar,
+    firstDay: 1,
+    height: "auto",
+    fixedWeekCount: false,
+    showNonCurrentDates: false,
+    headerToolbar: { left: "title", center: "", right: "prev,next today" },
+    titleFormat: { month: "long", year: "numeric" },
+    dayHeaderFormat: { weekday: "short" },
+    selectable: true,
+    selectMirror: true,
+    editable: false,
+    select(info) {
+      if (!window.selectedWorkMember || daysState !== "ready") return;
+      const start = new Date(info.startStr.slice(0,10) + "T00:00:00");
+      const end = new Date(info.endStr.slice(0,10) + "T00:00:00");
       const days = [];
-
-      while(start < end){
-        days.push(formatLocalDate(start));
-        start.setDate(start.getDate()+1);
+      while (start < end) {
+        days.push(localDateKey(start));
+        start.setDate(start.getDate() + 1);
       }
-
+      if (!days.length) return;
       window.selectedRange = days;
-      const selectedDate = document.getElementById("workSelectedDate");
-      if(selectedDate) selectedDate.textContent = days.length+" días seleccionados";
-
-      openDayModal(days[0]).catch(error => {
-        console.error("Error al abrir el editor laboral:", error);
-        alert("No se ha podido abrir el editor del turno. Comprueba la conexión e inténtalo de nuevo.");
-      });
+      openDayModal(days[0]).catch(reportDayError);
     },
-
-    // La apertura del editor se gestiona mediante delegación de clic
-    // en el contenedor (más robusta en móviles y al repintar las celdas).
-
-  dayCellDidMount:function(info){
-
-  const calendarEl = document.getElementById("workCalendar");
-  if(!calendarEl.contains(info.el)) return;
-
-  const date = formatLocalDate(info.date);
-
-  if(window.workDaysCache[date]){
-    repaintDay(date);
-  }
-
-},
-
-datesSet: function(){
-  if(!window.selectedWorkMember) return;
-
-  const cells = document.querySelectorAll('#workCalendar .fc-daygrid-day');
-
-  cells.forEach(cell=>{
-    const date = cell.getAttribute("data-date");
-    repaintDay(date);
-  });
-}
+    dayCellDidMount(info) {
+      if (!info.isOther) paintWorkCell(info.el, localDateKey(info.date));
+    },
+    datesSet(info) {
+      repaintVisibleWorkDays();
+      if (workView === "calendar") {
+        summaryDate = new Date(info.view.currentStart.getFullYear(), info.view.currentStart.getMonth(), 1);
+      }
+      renderWorkSummary();
+    }
   });
 
-  // Delegación de eventos: el clic funciona aunque FullCalendar vuelva a
-  // crear las celdas al cambiar de mes o al actualizar el calendario.
+  // También funciona con toque en pantalla y sin arrastrar.
   if (!calendarEl.dataset.workClickBound) {
     calendarEl.dataset.workClickBound = "true";
-    calendarEl.addEventListener("click", (event) => {
-      const cell = event.target.closest(".fc-daygrid-day[data-date]");
-      if (!cell || !calendarEl.contains(cell)) return;
-
-      if (!window.selectedWorkMember) {
-        alert("Selecciona primero un miembro de la familia.");
-        return;
-      }
-
-      const dateStr = cell.getAttribute("data-date");
-      if (!dateStr) return;
-
-      window.selectedRange = [dateStr];
-      const selectedDate = document.getElementById("workSelectedDate");
-      if (selectedDate) selectedDate.textContent = dateStr;
-
-      openDayModal(dateStr).catch(error => {
-        console.error("Error al abrir el editor laboral:", error);
-        alert("No se ha podido abrir el editor: " + (error?.message || "error desconocido"));
-      });
+    calendarEl.addEventListener("click", event => {
+      const cell = event.target.closest(".fc-daygrid-day[data-date]:not(.fc-day-other)");
+      if (!cell || !window.selectedWorkMember || daysState !== "ready") return;
+      if (!document.getElementById("workDayModal").classList.contains("hidden")) return;
+      window.selectedRange = [cell.dataset.date];
+      openDayModal(cell.dataset.date).catch(reportDayError);
     });
   }
 
@@ -288,185 +158,337 @@ datesSet: function(){
 // CARGAR TURNOS DE UN MIEMBRO
 // ======================================================
 
-window.loadWorkDaysForMember = async function(memberId){
+let memberLoadVersion = 0;
+let daysState = "loading";
+let quotasState = "loading";
+let annualQuotas = {};
+let workView = "calendar";
+let summaryMode = "month";
+let summaryDate = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+let loadedMember = null;
+let loadedHousehold = null;
+let quotaEditContext = null;
+const el = id => document.getElementById(id);
 
-  window.workDaysCache = {};
-
-  const daysRef = collection(
-    db,
-    "households",
-    window.currentHouseholdId,
-    "workSchedules",
-    memberId,
-    "days"
-  );
-
-  const snap = await getDocs(daysRef);
-
-  snap.forEach(docSnap => {
-    window.workDaysCache[docSnap.id] = docSnap.data();
-  });
-
-  Object.keys(window.workDaysCache).forEach(date => repaintDay(date));
-
-  // 🔥 FIX 2: evitar mezcla de turnos
-  if(window.workCalendar) setTimeout(() => window.workCalendar.updateSize(), 80);
+function isActiveMember(household, member) {
+  return household === window.currentHouseholdId && member === window.selectedWorkMember;
 }
+
+window.loadWorkDaysForMember = async function(memberId) {
+  const household = window.currentHouseholdId;
+  if (!household || !memberId) return;
+  const token = ++memberLoadVersion;
+  loadedMember = memberId;
+  loadedHousehold = household;
+  window.workDaysCache = {};
+  annualQuotas = {};
+  daysState = quotasState = "loading";
+  repaintVisibleWorkDays();
+  renderWorkSummary();
+  const active = () => token === memberLoadVersion && isActiveMember(household, memberId);
+  const daysLoad = getDocs(collection(db, "households", household, "workSchedules", memberId, "days"))
+    .then(snap => {
+      if (!active()) return;
+      const days = {};
+      snap.forEach(day => {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(day.id)) days[day.id] = day.data();
+      });
+      window.workDaysCache = days;
+      daysState = "ready";
+      repaintVisibleWorkDays();
+    }).catch(error => {
+      if (!active()) return;
+      daysState = "error";
+      console.warn("No se pudieron cargar las jornadas:", error);
+    }).finally(() => { if (active()) renderWorkSummary(); });
+  const quotaLoad = getDoc(doc(db, "households", household, "workSchedules", memberId))
+    .then(snap => {
+      if (!active()) return;
+      annualQuotas = snap.exists() ? (snap.data().annualQuotas || {}) : {};
+      quotasState = "ready";
+    }).catch(error => {
+      if (!active()) return;
+      quotasState = "error";
+      console.warn("No se pudieron cargar los cupos:", error);
+    }).finally(() => { if (active()) renderWorkSummary(); });
+  await Promise.all([daysLoad, quotaLoad]);
+  if (active() && window.workCalendar && workView === "calendar") window.workCalendar.updateSize();
+};
+
+function setStatus(node, message) {
+  node.textContent = message;
+  node.classList.toggle("hidden", !message);
+}
+
+function createQuotaCard(label, color, usedDates, quota) {
+  const card = document.createElement("article");
+  card.className = "work-quota-card";
+  card.style.setProperty("--quota-color", color);
+  const head = document.createElement("div");
+  head.className = "quota-card-head";
+  const title = document.createElement("h4");
+  title.textContent = label;
+  const remaining = document.createElement("strong");
+  remaining.className = "quota-remaining";
+  if (quota === null) remaining.textContent = usedDates.length + (usedDates.length === 1 ? " anotado" : " anotados");
+  else if (usedDates.length > quota) {
+    remaining.textContent = (usedDates.length - quota) + " de exceso";
+    remaining.classList.add("quota-over");
+  } else remaining.textContent = (quota - usedDates.length) + (quota - usedDates.length === 1 ? " restante" : " restantes");
+  head.append(title, remaining);
+  card.append(head);
+  const caption = document.createElement("p");
+  caption.className = "quota-caption";
+  caption.textContent = quota === null ? "Sin cupo configurado" : `${usedDates.length} de ${quota} días anotados`;
+  card.append(caption);
+  if (quota !== null && quota > 0) {
+    const track = document.createElement("div");
+    track.className = "quota-progress";
+    const fill = document.createElement("span");
+    fill.style.width = Math.min(100, usedDates.length / quota * 100) + "%";
+    track.append(fill); card.append(track);
+  }
+  if (quota !== null || usedDates.length) {
+    const checks = document.createElement("div");
+    checks.className = "quota-checks";
+    checks.setAttribute("aria-label", `${usedDates.length} anotados${quota === null ? "" : " de " + quota}`);
+    const slots = Math.max(quota ?? 0, usedDates.length);
+    // Para cupos grandes se evita llenar la pantalla: el detalle sigue mostrando las fechas.
+    const visibleSlots = Math.min(slots, 28);
+    for (let i=0; i<visibleSlots; i++) {
+      const check = document.createElement("span");
+      check.className = "quota-check" + (i < usedDates.length ? " used" : "") + (quota !== null && i >= quota ? " excess" : "");
+      check.textContent = i < usedDates.length ? "✓" : "";
+      check.title = i < usedDates.length ? usedDates[i] : "Disponible";
+      check.setAttribute("aria-hidden", "true");
+      checks.append(check);
+    }
+    if (slots > visibleSlots) {
+      const more = document.createElement("span");
+      more.className = "quota-more";
+      more.textContent = "+" + (slots - visibleSlots);
+      checks.append(more);
+    }
+    if (slots) card.append(checks);
+  }
+  if (usedDates.length) {
+    const detail = document.createElement("details");
+    detail.className = "quota-dates";
+    const summary = document.createElement("summary");
+    summary.textContent = "Ver fechas anotadas (" + usedDates.length + ")";
+    detail.append(summary);
+    const list = document.createElement("ul");
+    usedDates.forEach(date => {
+      const li = document.createElement("li");
+      li.textContent = "✓ " + new Date(date + "T00:00:00").toLocaleDateString("es-ES", {day:"numeric",month:"short"});
+      list.append(li);
+    });
+    detail.append(list); card.append(detail);
+  }
+  return card;
+}
+
+function renderWorkSummary() {
+  const year = summaryDate.getFullYear(), month = summaryDate.getMonth() + 1;
+  el("workSummaryPeriod").textContent = summaryMode === "year" ? String(year) :
+    summaryDate.toLocaleDateString("es-ES", {month:"long",year:"numeric"});
+  el("workQuotaYear").textContent = year;
+  const ready = daysState === "ready" && isActiveMember(loadedHousehold, loadedMember);
+  const daysMessage = daysState === "error" ? "No se han podido cargar los turnos. Vuelve a seleccionar el miembro para reintentar." : ready ? "" : "Cargando jornadas…";
+  setStatus(el("workCalendarStatus"), daysMessage);
+  setStatus(el("workSummaryStatus"), daysMessage);
+  el("workSummaryContent").classList.toggle("hidden", !ready);
+  if (!ready) return;
+  const annual = summarizeWorkDays(window.workDaysCache, year);
+  const period = summaryMode === "year" ? annual : summarizeWorkDays(window.workDaysCache, year, month);
+  const metrics = workCategories.map(category => {
+    const item = document.createElement("div");
+    item.className = "work-summary-metric";
+    item.style.setProperty("--metric-color",category.color);
+    const value = document.createElement("strong");
+    value.textContent = period.dates[category.key].length;
+    const label = document.createElement("span");
+    label.textContent = category.label;
+    item.append(value,label);
+    return item;
+  });
+  el("workSummaryCounts").replaceChildren(...metrics);
+  const quotaReady = quotasState === "ready";
+  el("editWorkQuotasBtn").disabled = !quotaReady;
+  setStatus(el("workQuotaStatus"), quotaReady ? "" : quotasState === "error" ?
+    "No se han podido consultar los cupos. Comprueba los permisos de Firestore o vuelve a seleccionar el miembro." : "Cargando cupos…");
+  const config = annualQuotas[year] || {};
+  el("workQuotaCards").replaceChildren(...(quotaReady ? [
+    createQuotaCard("Festivos","#8054b8",annual.dates.holiday,validQuota(config.holiday)),
+    createQuotaCard("Asuntos propios","#2878c7",annual.dates.personal,validQuota(config.personal))
+  ] : []));
+}
+
+function setWorkView(view) {
+  workView = view;
+  mostrarPlaceholder();
+  if (view === "summary") renderWorkSummary();
+  else if (window.workCalendar) {
+    window.workCalendar.gotoDate(summaryDate);
+    requestAnimationFrame(() => { window.workCalendar.updateSize(); repaintVisibleWorkDays(); });
+  }
+}
+
+el("workCalendarViewBtn").addEventListener("click", () => setWorkView("calendar"));
+el("workSummaryViewBtn").addEventListener("click", () => setWorkView("summary"));
+el("workMonthlyBtn").addEventListener("click", () => {
+  summaryMode = "month"; el("workMonthlyBtn").setAttribute("aria-pressed","true"); el("workAnnualBtn").setAttribute("aria-pressed","false");
+  renderWorkSummary();
+});
+el("workAnnualBtn").addEventListener("click", () => {
+  summaryMode = "year"; el("workAnnualBtn").setAttribute("aria-pressed","true"); el("workMonthlyBtn").setAttribute("aria-pressed","false");
+  renderWorkSummary();
+});
+function moveSummaryPeriod(delta) {
+  summaryDate = new Date(summaryDate.getFullYear() + (summaryMode === "year" ? delta : 0), summaryDate.getMonth() + (summaryMode === "month" ? delta : 0), 1);
+  renderWorkSummary();
+}
+el("workSummaryPrev").addEventListener("click", () => moveSummaryPeriod(-1));
+el("workSummaryNext").addEventListener("click", () => moveSummaryPeriod(1));
+
+el("editWorkQuotasBtn").addEventListener("click", () => {
+  if (quotasState !== "ready" || !isActiveMember(loadedHousehold, loadedMember)) return;
+  const year = summaryDate.getFullYear();
+  quotaEditContext = { household: loadedHousehold, member: loadedMember, year };
+  const existing = annualQuotas[year] || {};
+  el("workHolidayQuota").value = validQuota(existing.holiday) ?? "";
+  el("workPersonalQuota").value = validQuota(existing.personal) ?? "";
+  el("workQuotaContext").textContent = `${el("activeWorkMemberName").textContent} · ${year}`;
+  setStatus(el("workQuotaFormError"), "");
+  el("workQuotaModal").classList.remove("hidden");
+});
+function closeQuotaEditor() {
+  if (el("saveWorkQuotasBtn").disabled) return;
+  quotaEditContext = null;
+  el("workQuotaModal").classList.add("hidden");
+}
+el("closeWorkQuotasBtn").addEventListener("click", closeQuotaEditor);
+el("workQuotaForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  const context = quotaEditContext;
+  if (!context || !isActiveMember(context.household,context.member)) return;
+  const holidayInput = el("workHolidayQuota"), personalInput = el("workPersonalQuota");
+  const readQuota = input => input.value === "" ? null : validQuota(input.valueAsNumber);
+  const holiday = readQuota(holidayInput), personal = readQuota(personalInput);
+  if ((holidayInput.value !== "" && holiday === null) || (personalInput.value !== "" && personal === null)) {
+    setStatus(el("workQuotaFormError"), "Introduce números enteros entre 0 y 366."); return;
+  }
+  const button = el("saveWorkQuotasBtn");
+  button.disabled = true;
+  setStatus(el("workQuotaFormError"), "");
+  try {
+    await setDoc(doc(db,"households",context.household,"workSchedules",context.member),
+      { annualQuotas: { [context.year]: { holiday, personal } } }, { merge:true });
+    if (isActiveMember(context.household,context.member)) {
+      annualQuotas[context.year] = { holiday, personal };
+      renderWorkSummary();
+    }
+    el("workQuotaModal").classList.add("hidden");
+    quotaEditContext = null;
+  } catch (error) {
+    console.error("Error guardando cupos:",error);
+    setStatus(el("workQuotaFormError"), "No se han guardado los cupos. Comprueba la conexión y los permisos de Firestore.");
+  } finally { button.disabled = false; }
+});
 
 // ======================================================
 // MODAL
 // ======================================================
 
-async function openDayModal(dateStr){
-  const modal = document.getElementById("workDayModal");
-  const name1 = document.getElementById("workShiftName1");
-  const name2 = document.getElementById("workShiftName2");
-  const color1 = document.getElementById("workShiftColor1");
-  const color2 = document.getElementById("workShiftColor2");
-  const noteInput = document.getElementById("workDayNote");
+let dayEditContext = null;
 
-  if (!modal || !name1 || !name2 || !color1 || !color2 || !noteInput) {
-    throw new Error("Faltan elementos del editor de jornada en index.html");
-  }
-  if (!window.selectedWorkMember) {
-    throw new Error("No hay ningún miembro de la familia seleccionado.");
-  }
-  if (!window.currentHouseholdId) {
-    throw new Error("La sesión todavía no ha identificado el hogar familiar. Cierra y vuelve a entrar en la aplicación.");
-  }
+function reportDayError(error) {
+  console.error("Error al abrir el editor laboral:", error);
+  alert("No se ha podido abrir el editor. Comprueba la conexión e inténtalo de nuevo.");
+}
 
-  // Abrir el editor antes de consultar Firebase para que el clic siempre tenga respuesta.
-  const selectedDate = document.getElementById("workSelectedDate");
-  if (selectedDate) selectedDate.textContent = dateStr;
-  name1.value = "";
-  name2.value = "";
-  color1.value = "#4CAF50";
-  color2.value = "#2196F3";
-  noteInput.value = "";
+async function openDayModal(dateStr) {
+  if (daysState !== "ready" || !isActiveMember(loadedHousehold, loadedMember)) return;
+  dayEditContext = { household: loadedHousehold, member: loadedMember, dates: [...window.selectedRange] };
+  const data = window.workDaysCache[dateStr] || {};
+  el("workSelectedDate").textContent = dayEditContext.dates.length > 1 ?
+    dayEditContext.dates.length + " días seleccionados" : new Date(dateStr + "T00:00:00").toLocaleDateString("es-ES", {weekday:"long",day:"numeric",month:"long",year:"numeric"});
+  for (let i=1;i<=2;i++) {
+    const shift = data.shifts?.[i-1];
+    el("workShiftName"+i).value = shift?.name || "";
+    el("workShiftColor"+i).value = /^#[0-9a-f]{6}$/i.test(shift?.color) ? shift.color : i===1 ? "#4CAF50" : "#2196F3";
+  }
+  el("workDayNote").value = data.note || "";
   window.selectedTemplateShifts = [];
-  document.querySelectorAll(".work-template-chip.selected").forEach(chip => chip.classList.remove("selected"));
-  modal.classList.remove("hidden");
-
-  const dayRef = doc(
-    db,
-    "households",
-    window.currentHouseholdId,
-    "workSchedules",
-    window.selectedWorkMember,
-    "days",
-    dateStr
-  );
-
-  try {
-    const snap = await getDoc(dayRef);
-    if (snap.exists()) {
-      const data = snap.data();
-      if (data.shifts && data.shifts[0]) {
-        const shift = data.shifts[0];
-        name1.value = shift.name || "";
-        color1.value = shift.color || "#4CAF50";
-      }
-      if (data.shifts && data.shifts[1]) {
-        const shift = data.shifts[1];
-        name2.value = shift.name || "";
-        color2.value = shift.color || "#2196F3";
-      }
-      noteInput.value = data.note || "";
-    }
-  } catch (error) {
-    console.warn("No se pudo recuperar el turno guardado para " + dateStr, error);
-  }
-
-  try {
-    await loadWorkTemplates();
-  } catch (error) {
-    console.warn("No se pudieron cargar los turnos personalizados:", error);
-  }
+  el("workDayModal").querySelector("details").open = false;
+  el("workDayModal").classList.remove("hidden");
+  el("workDayModal").querySelector(".modal-card").scrollTop = 0;
+  try { await loadWorkTemplates(); }
+  catch (error) { console.warn("No se pudieron cargar los turnos personalizados:", error); }
 }
 
 // ======================================================
 // GUARDAR
 // ======================================================
 
-document.getElementById("saveWorkDayBtn")?.addEventListener("click", async ()=>{
-  if(!window.selectedWorkMember) return;
-
-  
-
-  const shift1 = {
-    name: document.getElementById("workShiftName1").value.trim(),
-    color: document.getElementById("workShiftColor1").value
-  };
-
-  const shift2 = {
-    name: document.getElementById("workShiftName2").value.trim(),
-    color: document.getElementById("workShiftColor2").value
-  };
-
+async function commitWorkDays(remove = false) {
+  const context = dayEditContext;
+  if (!context?.dates.length || !isActiveMember(context.household,context.member)) return;
   const shifts = [];
-  if(shift1.name) shifts.push({...shift1, name: shift1.name.toLocaleLowerCase("es")});
-  if(shift2.name && !(shift1.name && shift1.name.toLocaleLowerCase("es") === shift2.name.toLocaleLowerCase("es") && shift1.color === shift2.color)) shifts.push({...shift2, name: shift2.name.toLocaleLowerCase("es")});
-  const note = document.getElementById("workDayNote").value.trim();
-  if(shifts.length === 0 && !note){
-    alert("Selecciona al menos un turno o escribe una nota.");
-    return;
+  for (let i=1;i<=2;i++) {
+    const name = el("workShiftName"+i).value.trim().toLocaleLowerCase("es");
+    const color = el("workShiftColor"+i).value;
+    if (name && !shifts.some(shift => shift.name === name && shift.color === color)) shifts.push({name,color});
   }
-
-  for(const date of window.selectedRange){
-    const dayRef = doc(
-      db,
-      "households",
-      window.currentHouseholdId,
-      "workSchedules",
-      window.selectedWorkMember,
-      "days",
-      date
-    );
-    const dataToSave = { shifts, note, updatedAt: new Date().toISOString() };
-    await setDoc(dayRef, dataToSave);
-    window.workDaysCache[date] = dataToSave;
-    repaintDay(date);
-  }
-
-  document.getElementById("workDayModal").classList.add("hidden");
-  window.dispatchEvent(new CustomEvent("micasa:work-updated"));
-
-  // 🔥 FIX 3: asegurar repintado correcto
-  if(window.workCalendar) setTimeout(() => window.workCalendar.updateSize(), 80);
-});
-
-// ======================================================
-// CANCELAR
-// ======================================================
-
-document.getElementById("cancelWorkDayBtn")?.addEventListener("click", ()=>{
+  const note = el("workDayNote").value.trim();
+  if (!remove && !shifts.length && !note) return alert("Selecciona al menos un turno o escribe una nota.");
+  if (remove && !confirm(context.dates.length > 1 ? "¿Eliminar los días seleccionados?" : "¿Eliminar los turnos y la nota de este día?")) return;
+  const buttons = ["saveWorkDayBtn","deleteWorkShiftBtn","cancelWorkDayBtn"].map(el);
+  buttons.forEach(button => button.disabled = true);
+  try {
+    const batch = writeBatch(db);
+    const savedByDate = {};
+    for (const date of context.dates) {
+      const ref = doc(db,"households",context.household,"workSchedules",context.member,"days",date);
+      if (remove) batch.delete(ref);
+      else {
+        const oldShifts = window.workDaysCache[date]?.shifts || [];
+        // Conservar horas históricas cuando no se ha cambiado el turno.
+        const mergedShifts = shifts.map(shift => {
+          const old = oldShifts.find(item => String(item.name || "").toLocaleLowerCase("es") === shift.name && item.color === shift.color);
+          return old ? {...old,...shift} : shift;
+        });
+        const data = { shifts: mergedShifts, note, updatedAt: new Date().toISOString() };
+        savedByDate[date] = data;
+        batch.set(ref,data);
+      }
+    }
+    await batch.commit();
+    if (isActiveMember(context.household,context.member)) {
+      for (const date of context.dates) {
+        if (remove) delete window.workDaysCache[date];
+        else window.workDaysCache[date] = savedByDate[date];
+      }
+      repaintVisibleWorkDays();
+      renderWorkSummary();
+    }
+    el("workDayModal").classList.add("hidden");
+    dayEditContext = null;
+    window.selectedRange = [];
+    window.workCalendar?.unselect();
+    window.dispatchEvent(new CustomEvent("micasa:work-updated"));
+  } catch (error) {
+    console.error("Error guardando jornada:",error);
+    alert("No se han podido guardar los cambios. Comprueba la conexión y vuelve a intentarlo.");
+  } finally { buttons.forEach(button => button.disabled = false); }
+}
+el("saveWorkDayBtn").addEventListener("click", () => commitWorkDays());
+el("deleteWorkShiftBtn").addEventListener("click", () => commitWorkDays(true));
+el("cancelWorkDayBtn").addEventListener("click", () => {
+  dayEditContext = null;
   window.selectedRange = [];
-  document.getElementById("workDayModal").classList.add("hidden");
-});
-
-// ======================================================
-// ELIMINAR DIA
-// ======================================================
-
-document.getElementById("deleteWorkShiftBtn")?.addEventListener("click", async ()=>{
-  for(const date of window.selectedRange){
-    await deleteDoc(doc(
-      db,
-      "households",
-      window.currentHouseholdId,
-      "workSchedules",
-      window.selectedWorkMember,
-      "days",
-      date
-    ));
-    delete window.workDaysCache[date];
-    repaintDay(date);
-  }
-
-  document.getElementById("workDayModal").classList.add("hidden");
-  window.dispatchEvent(new CustomEvent("micasa:work-updated"));
-
-  if(window.workCalendar) setTimeout(() => window.workCalendar.updateSize(), 80);
+  el("workDayModal").classList.add("hidden");
+  window.workCalendar?.unselect();
 });
 
 // ======================================================
@@ -497,41 +519,52 @@ function mostrarPlaceholder() {
   const hasMember = !!window.selectedWorkMember;
   memberPicker?.classList.toggle("hidden", hasMember);
   calendarToolbar?.classList.toggle("hidden", !hasMember);
-  document.getElementById("workCalendar").classList.toggle("hidden", !hasMember);
+  el("workMemberViews").classList.toggle("hidden", !hasMember);
+  el("workCalendarPanel").classList.toggle("hidden", !hasMember || workView !== "calendar");
+  el("workCalendar").classList.toggle("hidden", !hasMember || workView !== "calendar");
+  el("workSummaryPanel").classList.toggle("hidden", !hasMember || workView !== "summary");
+  el("workCalendarViewBtn").setAttribute("aria-pressed", String(workView === "calendar"));
+  el("workSummaryViewBtn").setAttribute("aria-pressed", String(workView === "summary"));
 }
 
-// Llamar cuando cambie el miembro
-document.getElementById("workMemberSelect")?.addEventListener("change", async (e)=>{
-  window.selectedWorkMember = e.target.value;
-  window.selectedRange = [];
-  window.workDaysCache = {};
-
-  mostrarPlaceholder();
-  const selectedOption = e.target.options[e.target.selectedIndex];
-  if(activeMemberName) activeMemberName.textContent = selectedOption?.textContent || "";
-
-  if(window.selectedWorkMember){
-    await loadWorkDaysForMember(window.selectedWorkMember);
-
-    // Repintar celdas
-    document.querySelectorAll('.fc-daygrid-day').forEach(cell => {
-      const date = cell.getAttribute('data-date');
-      repaintDay(date);
-    });
-
-    if(window.workCalendar) setTimeout(() => window.workCalendar.updateSize(), 80);
-  }
-});
-
-document.getElementById("backToWorkMembers")?.addEventListener("click", () => {
+function resetWorkSelection() {
+  ++memberLoadVersion;
   window.selectedWorkMember = null;
   window.selectedRange = [];
-  document.getElementById("workMemberSelect").value = "";
   window.workDaysCache = {};
+  annualQuotas = {};
+  loadedMember = loadedHousehold = null;
+  daysState = quotasState = "loading";
+  dayEditContext = quotaEditContext = null;
+  el("workDayModal").classList.add("hidden");
+  el("workQuotaModal").classList.add("hidden");
+  el("workMemberSelect").value = "";
+  repaintVisibleWorkDays();
   mostrarPlaceholder();
-});
+}
 
-// Llamar al iniciar calendario
+el("workMemberSelect").addEventListener("change", async event => {
+  const member = event.target.value;
+  if (!member) return resetWorkSelection();
+  window.selectedWorkMember = member;
+  window.selectedRange = [];
+  window.workDaysCache = {};
+  daysState = quotasState = "loading";
+  if (activeMemberName) activeMemberName.textContent = event.target.selectedOptions[0]?.textContent || "";
+  workView = "calendar";
+  mostrarPlaceholder();
+  initWorkCalendar();
+  if (window.workCalendar) {
+    window.workCalendar.gotoDate(summaryDate);
+    window.workCalendar.updateSize();
+  }
+  await window.loadWorkDaysForMember(member);
+});
+el("backToWorkMembers").addEventListener("click", resetWorkSelection);
+window.addEventListener("micasa:household-cleared",resetWorkSelection);
+window.addEventListener("micasa:household-ready", event => {
+  if (loadedHousehold && loadedHousehold !== event.detail?.householdId) resetWorkSelection();
+});
 document.addEventListener("DOMContentLoaded", mostrarPlaceholder);
 
 // Turnos preestablecidos: se cargan en el primer espacio disponible.
@@ -777,4 +810,4 @@ document.addEventListener("DOMContentLoaded", () => {
 // INICIAR CALENDARIO
 // ======================================================
 
-document.addEventListener("DOMContentLoaded", ()=>initWorkCalendar());
+// El calendario se inicializa al elegir un miembro, no durante el arranque.
