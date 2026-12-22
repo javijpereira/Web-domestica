@@ -7,15 +7,17 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="mobile-web-app-capable" content="yes">
 <title>Mi Casa — Todo tu hogar, en armonía</title>
-<meta name="description" content="Organiza la vida de tu hogar: agenda, tareas, compras, comidas y turnos en un solo lugar.">
+<meta name="description" content="Organiza la vida de tu hogar: eventos, tareas, compras, comidas y turnos en un solo lugar.">
 <meta name="theme-color" content="#1764E8">
 
 <!-- FULLCALENDAR -->
-<script src="https://cdn.jsdelivr.net/npm/fullcalendar@6.1.15/index.global.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/fullcalendar@6.1.15/index.global.min.js"></script>
 
 <!-- CSS -->
 <link rel="stylesheet" href="css/styles.css">
 <link rel="stylesheet" href="css/modern-ui.css">
+<link rel="stylesheet" href="css/calendars-mobile.css?v=2.6">
+<link rel="stylesheet" href="css/micasa-27.css?v=2.7">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
@@ -123,8 +125,18 @@
 <section class="today-hub">
   <div class="hub-heading"><div><span class="eyebrow">TU FAMILIA, AL DÍA</span><h2>Hoy en casa</h2></div><span id="hubDate" class="hub-date"></span></div>
   <div class="dashboard-layout" id="dashboardLayout">
-    <div class="dashboard-card modern-card card-today" data-dashboard-section="eventsToday" data-dashboard-label="Eventos de hoy"><h3>📅 Eventos de hoy</h3><ul id="homeTodayEvents"></ul><p id="noTodayEventsMsg" class="hidden">❌ No hay eventos para hoy</p></div>
-    <div class="dashboard-card modern-card card-week" data-dashboard-section="eventsWeek" data-dashboard-label="Eventos de esta semana"><h3>🗓 Eventos esta semana</h3><ul id="homeWeekEvents"></ul></div>
+    <section class="dashboard-card modern-card dashboard-event-section card-today" data-dashboard-section="eventsToday" data-dashboard-label="Eventos de hoy">
+      <div class="dashboard-events-heading"><h3>📅 Eventos de hoy</h3>
+        <div class="dashboard-carousel-controls hidden" data-carousel-controls="homeTodayEvents"><span class="carousel-position"></span><button type="button" data-carousel-step="-1" aria-label="Evento de hoy anterior">‹</button><button type="button" data-carousel-step="1" aria-label="Siguiente evento de hoy">›</button></div>
+      </div>
+      <ul id="homeTodayEvents" class="dashboard-events-carousel" aria-label="Eventos de hoy" aria-busy="true"><li class="dashboard-event-loading" role="status"><span class="event-loading-line"></span><span class="event-loading-line short"></span><span class="event-loading-caption">Cargando eventos…</span></li></ul>
+    </section>
+    <section class="dashboard-card modern-card dashboard-event-section card-week" data-dashboard-section="eventsWeek" data-dashboard-label="Eventos de esta semana">
+      <div class="dashboard-events-heading"><h3>🗓 Eventos esta semana</h3>
+        <div class="dashboard-carousel-controls hidden" data-carousel-controls="homeWeekEvents"><span class="carousel-position"></span><button type="button" data-carousel-step="-1" aria-label="Evento semanal anterior">‹</button><button type="button" data-carousel-step="1" aria-label="Siguiente evento semanal">›</button></div>
+      </div>
+      <ul id="homeWeekEvents" class="dashboard-events-carousel" aria-label="Eventos restantes de esta semana" aria-busy="true"><li class="dashboard-event-loading" role="status"><span class="event-loading-line"></span><span class="event-loading-line short"></span><span class="event-loading-caption">Cargando eventos…</span></li></ul>
+    </section>
     <div class="dashboard-card modern-card card-tasks" data-dashboard-section="tasks" data-dashboard-label="Tareas pendientes"><h3>📝 Tareas pendientes</h3><ul id="homeTasks"></ul></div>
     <div class="dashboard-card modern-card card-work-notes" data-dashboard-section="workNotes" data-dashboard-label="Notas"><h3>🗒️ Notas</h3><ul id="homeWorkNotes"><li class="hub-empty">No hay notas laborales próximas.</li></ul></div>
     <article class="hub-card hub-meals" data-dashboard-section="meals" data-dashboard-label="Comida de hoy"><div class="hub-card-title"><span class="hub-icon">🍽️</span><div><h3>En la mesa hoy</h3><p>Comida y cena</p></div></div><div id="todayMeals" class="hub-meal-list"><p class="hub-empty">Cargando menú…</p></div><button class="hub-link" data-open-screen="menuScreen">Ver menú semanal <span>→</span></button></article>
@@ -160,65 +172,46 @@
     </article>
   </section>
 
-  <!-- AGENDA -->
-  <div id="agendaScreen" class="screen hidden">
-    <div id="agendaBlock">
-      <div class="card">
-        <button id="addEventBtn" class="icon-btn">➕ Añadir evento</button>
-      </div>
-      <div class="card">
-        <h3>HOY</h3>
-       <div id="todayAlert" class="today-alert hidden"></div>
-       <ul id="todayEventsList" class="today-events hidden"></ul>
-       <h3 class="agenda-title">Próximos eventos</h3>
-       <ul id="agendaList"></ul>
-
-  <div id="futureEventsContainer">
-  <div id="futureEventsHeader">
-    <span>Futuros eventos</span>
-    <i id="futureEventsArrow" class="material-icons">expand_more</i>
-  </div>
-  <ul id="futureEventsList" class="hidden"></ul>
-</div>
-<div id="pastEventsContainer" class="past-events-container">
-  <button id="pastEventsToggle" class="past-events-toggle" aria-expanded="false"><span>↶</span> Historial de eventos <span id="pastEventsCount" class="history-count">0</span><span id="pastEventsChevron">＋</span></button>
-  <div id="pastEventsPanel" class="hidden"><p class="history-caption">Aquí puedes consultar los eventos que ya han pasado.</p><ul id="pastEventsList"></ul></div>
-</div>
-
-      </div>
-    </div>
-  </div>
-
-
   <!-- CALENDARIO -->
   <div id="calendarScreen" class="screen hidden">
+    <div class="calendar-screen-heading">
+      <h2>Calendario de eventos</h2>
+      <button id="calendarAddEventBtn" type="button" class="compact-primary" aria-label="Nuevo evento">＋ Evento</button>
+    </div>
+    <div class="calendar-segments" aria-label="Vista de eventos">
+      <button type="button" data-event-view="dayGridMonth" aria-pressed="true">Mes</button>
+      <button type="button" data-event-view="listMonth" aria-pressed="false">Lista</button>
+    </div>
     <div id="calendar"></div>
+    <p id="eventCalendarStatus" class="calendar-status hidden" role="status"></p>
   </div>
 
 <!-- COMPRAS -->
 <div id="compraScreen" class="screen hidden">
 
-  <h2>Lista de la compra</h2>
+  <h2 id="shoppingScreenTitle">Lista de la compra</h2>
 
   <div class="shopping-header">
 
-    <button id="createListBtn">Nueva lista</button>
-    <div class="list-item">
-    <h2 id="currentListTitle" class="current-list-title hidden">
-      🛒 Lista
-    </h2>
-
-  </div> 
-</div>
- 
+    <div class="shopping-list-toolbar">
+      <button id="createListBtn" type="button">＋ Nueva lista</button>
+      <button id="openShoppingArchiveBtn" type="button" class="archive-open-button" aria-haspopup="dialog">Listas guardadas</button>
+    </div>
+  </div>
 
   <!-- LISTAS -->
   <div id="listsView">
     <div id="listsContainer"></div>
-    <section class="shopping-archive-section">
-      <div class="shopping-archive-heading"><div><h3>Listas guardadas</h3><p>Guarda tus compras habituales para reutilizarlas cuando quieras.</p></div><span aria-hidden="true">🗂️</span></div>
-      <div id="shoppingArchiveList" class="shopping-archive-list"><p class="shopping-archive-empty">Todavía no tienes listas guardadas.</p></div>
-    </section>
+  </div>
+
+  <div id="shoppingArchiveModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="shoppingArchiveTitle">
+    <div class="modal-content archive-dialog">
+      <div class="compact-dialog-heading">
+        <h3 id="shoppingArchiveTitle">Listas guardadas</h3>
+        <button id="closeShoppingArchiveBtn" type="button" class="dialog-close" aria-label="Cerrar listas guardadas">×</button>
+      </div>
+      <div id="shoppingArchiveList" class="shopping-archive-list" aria-live="polite"></div>
+    </div>
   </div>
 
   <div id="editShoppingArchiveModal" class="modal hidden">
@@ -231,32 +224,6 @@
       <div class="modal-actions"><button id="saveShoppingArchiveEdit">Guardar cambios</button><button id="cancelShoppingArchiveEdit" type="button">Cancelar</button></div>
     </div>
   </div>
-
-  <!-- MODAL CREAR LISTA -->
-<div id="createListModal" class="modal hidden">
-  <div class="modal-content shopping-template-modal">
-    <h3>🛒 Elige una lista</h3>
-    <p class="shopping-template-intro">Selecciona el supermercado que necesites. Solo se añadirá a tus listas cuando lo elijas.</p>
-    <div id="shoppingTemplates" class="shopping-templates">
-      <button type="button" class="shopping-template" data-template="mercadona" style="--store-color:#168447"><span class="store-logo">M</span><span><strong>Mercadona</strong><small>Crear lista</small></span><span class="template-plus">＋</span></button>
-      <button type="button" class="shopping-template" data-template="carrefour" style="--store-color:#0756a5"><span class="store-logo">✦</span><span><strong>Carrefour</strong><small>Crear lista</small></span><span class="template-plus">＋</span></button>
-      <button type="button" class="shopping-template" data-template="lidl" style="--store-color:#0050aa"><span class="store-logo">L</span><span><strong>Lidl</strong><small>Crear lista</small></span><span class="template-plus">＋</span></button>
-      <button type="button" class="shopping-template" data-template="dia" style="--store-color:#d71920"><span class="store-logo">D</span><span><strong>DIA</strong><small>Crear lista</small></span><span class="template-plus">＋</span></button>
-      <button type="button" class="shopping-template" data-template="alcampo" style="--store-color:#e32636"><span class="store-logo">A</span><span><strong>Alcampo</strong><small>Crear lista</small></span><span class="template-plus">＋</span></button>
-      <button type="button" class="shopping-template" data-template="custom" style="--store-color:#64748b"><span class="store-logo">＋</span><span><strong>Lista personalizada</strong><small>Elegir nombre y color</small></span><span class="template-plus">›</span></button>
-    </div>
-    <div id="customListFields" class="custom-list-fields hidden">
-      <label for="newListName">Nombre de la lista</label>
-      <input type="text" id="newListName" placeholder="Ej. Frutería, farmacia...">
-      <label for="newListColor">Color de la lista</label>
-      <input type="color" id="newListColor" value="#4CAF50">
-      <div class="modal-actions"><button id="saveNewListBtn">Crear lista</button><button type="button" id="backToTemplatesBtn">Volver</button></div>
-    </div>
-    <div class="modal-actions"><button type="button" id="closeListModalBtn">Cancelar</button></div>
-  </div>
-</div>
-
-
 
 <!-- MODAL CONFIRMAR ELIMINAR LISTA -->
 <div id="deleteListModal" class="modal hidden">
@@ -283,20 +250,50 @@
 
 </div>
 
-  <!-- PRODUCTOS -->
+  <!-- PRODUCTOS: ticket de compra -->
   <div id="productsView" class="hidden">
-    <div class="screen-content">
-
-    <ul id="shoppingList"></ul>
-<div class="shopping-add-actions"><button id="openAddProductModal">＋ Añadir producto</button><button id="voiceShoppingBtn" type="button" class="voice-inline-btn">🎙️ Añadir por voz</button></div><p id="shoppingVoiceHint" class="voice-hint" aria-live="polite">Puedes decir: «añade dos kilos de tomates».</p>
- <button id="backToListsBtn">⬅ Volver a listas</button>
-
-    <div id="totalPrice">Total: 0 €</div>
-
+    <div class="ticket-toolbar">
+      <button id="backToListsBtn" type="button" class="ticket-back">‹ Mis listas</button>
+      <div class="ticket-add-actions">
+        <button id="voiceShoppingBtn" type="button" class="ticket-voice" aria-label="Añadir producto por voz" title="Añadir por voz"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/></svg></button>
+        <button id="openAddProductModal" type="button">＋ Producto</button>
+      </div>
+    </div>
+    <section class="shopping-ticket" aria-labelledby="currentListTitle">
+      <header class="ticket-header">
+        <div class="ticket-store-line"><div id="ticketStoreMark" class="ticket-store-mark" aria-hidden="true"></div><div><h2 id="currentListTitle">Lista de la compra</h2><p id="ticketProgressText" role="status">Cargando productos…</p></div></div>
+        <div id="ticketProgress" class="ticket-progress" role="progressbar" aria-label="Productos comprados" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
+      </header>
+      <div class="ticket-column-labels" aria-hidden="true"><span>Producto</span><span>Importe</span></div>
+      <ul id="shoppingList" class="ticket-products" aria-label="Productos de la lista" aria-busy="true"></ul>
+      <footer class="ticket-total"><span>Total estimado</span><strong id="totalPrice">—</strong></footer>
+    </section>
+  </div>
 </div>
-</div>
-</div>
 
+<!-- MODAL CREAR LISTA -->
+<div id="createListModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="createListTitle">
+  <div class="modal-content shopping-template-modal">
+    <div class="compact-dialog-heading"><h3 id="createListTitle">Nueva lista</h3><button id="closeListModalBtn" type="button" class="dialog-close" aria-label="Cerrar nueva lista">×</button></div>
+    <div class="create-list-body">
+      <div id="shoppingTemplates" class="shopping-templates">
+        <button type="button" class="shopping-template" data-template="mercadona" style="--store-color:#168447"><img class="store-logo" src="assets/store-logos/mercadona.svg" alt=""><strong>Mercadona</strong></button>
+        <button type="button" class="shopping-template" data-template="carrefour" style="--store-color:#0756a5"><img class="store-logo" src="assets/store-logos/carrefour.svg" alt=""><strong>Carrefour</strong></button>
+        <button type="button" class="shopping-template" data-template="lidl" style="--store-color:#0050aa"><img class="store-logo" src="assets/store-logos/lidl.svg" alt=""><strong>Lidl</strong></button>
+        <button type="button" class="shopping-template" data-template="dia" style="--store-color:#d71920"><img class="store-logo" src="assets/store-logos/dia.svg" alt=""><strong>DIA</strong></button>
+        <button type="button" class="shopping-template" data-template="alcampo" style="--store-color:#e32636"><img class="store-logo" src="assets/store-logos/alcampo.svg" alt=""><strong>Alcampo</strong></button>
+        <button type="button" class="shopping-template custom-template" data-template="custom" style="--store-color:#64748b"><span class="store-logo">＋</span><strong>Personalizada</strong></button>
+      </div>
+      <div id="customListFields" class="custom-list-fields hidden">
+        <label for="newListName">Nombre de la lista</label>
+        <input type="text" id="newListName" placeholder="Ej. Frutería, farmacia...">
+        <label for="newListColor">Color de la lista</label>
+        <input type="color" id="newListColor" value="#4CAF50">
+        <div class="modal-actions"><button type="button" id="backToTemplatesBtn" class="secondary">Volver</button><button id="saveNewListBtn" type="button">Crear lista</button></div>
+      </div>
+    </div>
+  </div>
+</div>
 
 <!-- MODAL AÑADIR PRODUCTO -->
 <div id="addProductModal" class="modal hidden">
@@ -368,7 +365,39 @@
   <select id="workMemberSelect" class="hidden" aria-hidden="true" tabindex="-1">
     <option value="">Seleccionar miembro</option>
   </select>
-  <div id="workCalendar" class="hidden"></div>
+  <div id="workMemberViews" class="calendar-segments hidden" aria-label="Vista del calendario laboral">
+    <button id="workCalendarViewBtn" type="button" aria-pressed="true">Calendario</button>
+    <button id="workSummaryViewBtn" type="button" aria-pressed="false">Resumen</button>
+  </div>
+  <div id="workCalendarPanel" class="hidden">
+    <div id="workCalendar" class="hidden"></div>
+    <p id="workCalendarStatus" class="calendar-status hidden" role="status"></p>
+    <p class="calendar-hint">Toca un día para consultar o editar sus turnos.</p>
+  </div>
+  <section id="workSummaryPanel" class="work-summary-panel hidden" aria-label="Resumen laboral">
+    <div class="summary-period">
+      <div class="calendar-segments" aria-label="Periodo del resumen">
+        <button id="workMonthlyBtn" type="button" aria-pressed="true">Mensual</button>
+        <button id="workAnnualBtn" type="button" aria-pressed="false">Anual</button>
+      </div>
+      <div class="summary-date-nav">
+        <button id="workSummaryPrev" type="button" aria-label="Periodo anterior">‹</button>
+        <h3 id="workSummaryPeriod" aria-live="polite"></h3>
+        <button id="workSummaryNext" type="button" aria-label="Periodo siguiente">›</button>
+      </div>
+    </div>
+    <p id="workSummaryStatus" class="calendar-status" role="status">Cargando jornadas…</p>
+    <div id="workSummaryContent" class="hidden">
+      <div id="workSummaryCounts" class="work-summary-counts"></div>
+      <p class="calendar-hint">Incluye los días ya anotados, también los futuros. Los turnos personalizados cuentan como trabajo si no son una de las otras categorías.</p>
+      <div class="quota-heading">
+        <div><h3>Cupos anuales <span id="workQuotaYear"></span></h3><p>Festivos y asuntos propios</p></div>
+        <button id="editWorkQuotasBtn" type="button" class="compact-primary">Configurar</button>
+      </div>
+      <p id="workQuotaStatus" class="calendar-status hidden" role="status"></p>
+      <div id="workQuotaCards" class="work-quota-cards"></div>
+    </div>
+  </section>
   
 
 </div>
@@ -378,6 +407,23 @@
 
 
 
+
+<div id="workQuotaModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="workQuotaTitle">
+  <form id="workQuotaForm" class="modal-content">
+    <div class="compact-dialog-heading">
+      <h3 id="workQuotaTitle">Cupos anuales</h3>
+      <button id="closeWorkQuotasBtn" type="button" class="dialog-close" aria-label="Cerrar">×</button>
+    </div>
+    <p id="workQuotaContext" class="calendar-hint"></p>
+    <label for="workHolidayQuota">Festivos disponibles</label>
+    <input id="workHolidayQuota" type="number" min="0" max="366" step="1" inputmode="numeric" placeholder="Sin configurar">
+    <label for="workPersonalQuota">Asuntos propios disponibles</label>
+    <input id="workPersonalQuota" type="number" min="0" max="366" step="1" inputmode="numeric" placeholder="Sin configurar">
+    <p class="calendar-hint">Deja vacío si no quieres establecer un límite. Los días se marcan automáticamente al guardarlos en el calendario.</p>
+    <p id="workQuotaFormError" class="calendar-status hidden" role="alert"></p>
+    <button id="saveWorkQuotasBtn" type="submit" class="full-width">Guardar cupos</button>
+  </form>
+</div>
 
 <!-- MODAL CALENDARIO LABORAL -->
 <div id="workDayModal" class="modal hidden">
@@ -398,6 +444,7 @@
         <input type="text" id="workShiftName1" placeholder="Nombre del turno">
         <label for="workShiftColor1">color</label>
         <input type="color" id="workShiftColor1" value="#4CAF50">
+        <button id="deleteShift1Btn" type="button" class="work-clear-shift">Quitar turno</button>
       </section>
       <section class="work-shift-compact-card">
         <div class="work-shift-compact-heading"><span class="work-shift-dot shift-two-dot"></span><h4>turno 2</h4></div>
@@ -405,6 +452,7 @@
         <input type="text" id="workShiftName2" placeholder="Nombre del turno">
         <label for="workShiftColor2">color</label>
         <input type="color" id="workShiftColor2" value="#2196F3">
+        <button id="deleteShift2Btn" type="button" class="work-clear-shift">Quitar turno</button>
       </section>
     </div>
 
@@ -429,11 +477,11 @@
     <h4>notas del día</h4>
     <textarea id="workDayNote" rows="3" placeholder="Añade una nota para este día…"></textarea>
 
-    <button id="saveWorkDayBtn">Guardar</button>
-<button id="cancelWorkDayBtn">Cancelar</button>
-<button id="deleteWorkShiftBtn">Eliminar día</button>
-<button id="deleteShift1Btn">Eliminar turno 1</button>
-<button id="deleteShift2Btn">Eliminar turno 2</button>
+    <div class="work-day-actions">
+      <button id="cancelWorkDayBtn" type="button">Cancelar</button>
+      <button id="saveWorkDayBtn" type="button">Guardar</button>
+      <button id="deleteWorkShiftBtn" type="button">Eliminar día</button>
+    </div>
 
 
   </div>
@@ -692,9 +740,9 @@ placeholder="Ej: huevo, pasta, tomate"
     <span class="nav-text">Más</span>
   </button>
 
-  <button class="home-btn" data-screen="agendaScreen">
-    <span class="nav-icon">▤</span>
-    <span class="nav-text">Agenda</span>
+  <button class="home-btn" data-screen="workCalendarScreen" aria-label="Calendario laboral">
+    <span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="14" rx="3"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 13h18M10 13v2h4v-2"/></svg></span>
+    <span class="nav-text">Laboral</span>
   </button>
 
   <button class="home-btn home-nav nav-active" data-screen="homeScreen">
@@ -718,7 +766,6 @@ placeholder="Ej: huevo, pasta, tomate"
 <div id="bottomMenuPanel" class="bottom-menu">
 
   <button class="menu-item" data-screen="homeScreen">🏠 Inicio</button>
-  <button class="menu-item" data-screen="agendaScreen">🗂 Agenda</button>
   <button class="menu-item" data-screen="calendarScreen">🗓 Calendario</button>
   <button class="menu-item" data-screen="compraScreen">🛒 Compras</button>
   <button class="menu-item" data-screen="tasksSection">📝 Tareas</button>
@@ -759,41 +806,36 @@ placeholder="Ej: huevo, pasta, tomate"
 </div>
 
 <!-- MODAL AÑADIR EVENTO -->
-<div id="addEventModal" class="modal hidden">
-  <div class="modal-card">
-    <h3>Nuevo evento</h3>
-
-    <label>Fecha</label>
-    <input type="date" id="eventDate">
-
-    <label>Hora</label>
-    <input type="time" id="eventTime">
-
-    <label>Título corto</label>
-   <input type="text" id="eventShortTitle" placeholder="">
-
-
-    <label>Descripción</label>
-    <textarea id="eventDescription"></textarea>
-
-    <label>Categoría</label>
-    <select id="eventCategory">
-      <option value="padres">Padre/Madre 👨‍👩‍👧</option>
-      <option value="hijos">Hij@s 👧👦</option>
-      <option value="casa">Casa 🏠</option>
-    </select>
-
-    <h4 class="notify-title">Notificar a:</h4>
-    <div id="notifyList" class="notify-list"></div>
-
-   <div class="modal-buttons"> 
-    <button id="saveEventBtn" class="save-btn">Guardar</button> 
-    <button id="closeEventModal" class="cancel-btn">Cancelar</button> 
-  
-  </div>
-  </div>
+<div id="addEventModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="addEventTitle">
+  <form id="addEventForm" class="modal-card event-editor">
+    <div class="event-editor-heading"><h3 id="addEventTitle">Nuevo evento</h3></div>
+    <div class="event-editor-body">
+      <div class="event-date-time">
+        <div class="event-field"><label for="eventDate">Fecha</label><input type="date" id="eventDate" required></div>
+        <div class="event-field"><label for="eventTime">Hora</label><input type="time" id="eventTime" required></div>
+      </div>
+      <div class="event-field"><label for="eventShortTitle">Título corto</label><input type="text" id="eventShortTitle" placeholder="Ej. Dentista"></div>
+      <div class="event-field"><label for="eventDescription">Descripción</label><textarea id="eventDescription" rows="2" placeholder="Detalles del evento" required></textarea></div>
+      <div class="event-field"><label for="eventCategory">Categoría</label>
+        <select id="eventCategory">
+          <option value="padres">Padre/Madre 👨‍👩‍👧</option>
+          <option value="hijos">Hij@s 👧👦</option>
+          <option value="casa">Casa 🏠</option>
+        </select>
+      </div>
+      <fieldset class="event-notifications">
+        <legend>Notificar a la familia</legend>
+        <p>Opcional · aviso por correo electrónico</p>
+        <div id="notifyList" class="notify-list" aria-live="polite"></div>
+      </fieldset>
+      <p id="eventSaveStatus" class="event-save-status hidden" role="status"></p>
+    </div>
+    <div class="event-editor-actions">
+      <button id="closeEventModal" type="button" class="secondary">Cancelar</button>
+      <button id="saveEventBtn" type="submit">Guardar evento</button>
+    </div>
+  </form>
 </div>
-
 
 <!-- MODAL VER / EDITAR EVENTO -->
 <div id="eventDetailsModal" class="modal hidden">
@@ -805,9 +847,11 @@ placeholder="Ej: huevo, pasta, tomate"
     <p><strong>Descripción:</strong> <span id="detailDescription"></span></p>
     <p><strong>Categoría:</strong> <span id="detailCategory"></span></p>
 
-    <button id="deleteEventBtn">Eliminar</button>
-    <button id="closeEventDetails" class="secondary">Cerrar</button>
-</button>
+    <div class="event-editor-actions">
+      <button id="deleteEventBtn" type="button" class="event-delete-button">Eliminar</button>
+      <button id="editEventDetailsBtn" type="button">Editar</button>
+      <button id="closeEventDetails" type="button" class="secondary">Cerrar</button>
+    </div>
 
   </div>
 </div>
@@ -835,8 +879,11 @@ placeholder="Ej: huevo, pasta, tomate"
     <label>Descripción</label>
     <textarea id="editDescription"></textarea>
 
-    <button id="saveEditEventBtn">Guardar cambios</button>
-    <button id="closeEditEventModal">Cancelar</button>
+    <div class="event-editor-actions">
+      <button id="closeEditEventModal" type="button" class="secondary">Cancelar</button>
+      <button id="saveEditEventBtn" type="button">Guardar cambios</button>
+    </div>
+    <button id="deleteEditEventBtn" type="button" class="event-delete-button">Eliminar evento</button>
   </div>
 </div>
 
@@ -927,7 +974,7 @@ placeholder="Ej: huevo, pasta, tomate"
   <section id="voiceAssistantPanel" class="voice-assistant-panel hidden">
     <div class="voice-panel-heading"><div><strong>Asistente de Mi Casa</strong><small>Habla con tu hogar</small></div><button id="voiceAssistantClose" type="button" aria-label="Cerrar">×</button></div>
     <label for="voiceCommandMode">¿Qué quieres hacer?</label>
-    <select id="voiceCommandMode"><option value="auto">Detectar automáticamente</option><option value="shopping">Lista de la compra</option><option value="calendar">Agenda y calendario laboral</option></select>
+    <select id="voiceCommandMode"><option value="auto">Detectar automáticamente</option><option value="shopping">Lista de la compra</option><option value="calendar">Calendario de eventos y laboral</option></select>
     <input id="voiceCommandText" type="text" placeholder="O escribe tu petición…" autocomplete="off">
     <button id="voiceTextSubmit" type="button" class="voice-text-submit">Enviar petición</button>
     <button id="voiceStartBtn" type="button" class="voice-start-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3.2 3.2 0 0 0-3.2 3.2v5.6a3.2 3.2 0 0 0 6.4 0V6.2A3.2 3.2 0 0 0 12 3Zm-6 8.5a1 1 0 0 1 1 1 5 5 0 0 0 10 0 1 1 0 1 1 2 0 7 7 0 0 1-6 6.93V22h-2v-2.57A7 7 0 0 1 5 12.5a1 1 0 0 1 1-1Z" fill="currentColor"/></svg> Hablar</button>
@@ -949,19 +996,14 @@ if ("serviceWorker" in navigator) {
 }
 </script>
 
-<script src="https://cdn.jsdelivr.net/npm/@emailjs/browser@4/dist/email.min.js"></script>
-<script>
-  emailjs.init("0sPny-acy_XcDU9mn");
-</script>
-
 <script type="module" src="./firebase.js"></script>
 
-<script type="module" src="./js/auth.js"></script>
-<script type="module" src="./js/work-calendar.js"></script>
+<script type="module" src="./js/auth.js?v=2.7"></script>
+<script type="module" src="./js/work-calendar.js?v=2.7"></script>
 <script type="module" src="./js/menu.js"></script>
-<script type="module" src="./js/family-dashboard.js"></script>
-<script type="module" src="./js/voice-assistant.js"></script>
-<script type="module" src="./js/settings.js"></script>
+<script type="module" src="./js/family-dashboard.js?v=2.7"></script>
+<script type="module" src="./js/voice-assistant.js?v=2.7"></script>
+<script type="module" src="./js/settings.js?v=2.7"></script>
 
 
 </body>
