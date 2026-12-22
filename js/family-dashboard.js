@@ -1,13 +1,16 @@
 import { db } from "../firebase.js";
+import { subscribeHouseholdEvents, getEventsState, startHouseholdEvents } from "./events-store.js";
 import {
-  collection, doc, getDoc, getDocs, query, where, onSnapshot
+  collection, doc, getDoc, getDocs, onSnapshot
 } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 
 const $ = (id) => document.getElementById(id);
 let activeHousehold = null;
-let stopEvents = null;
 let stopTasks = null;
 let memberCache = [];
+let memberCacheHousehold = null;
+let memberLoadVersion = 0;
+window.micasaGetFamilyMembers = householdId => memberCacheHousehold === householdId ? memberCache : null;
 
 const avatarEmoji = {
   padre1: "👨", madre1: "👩", nino1: "👦", nina1: "👧",
@@ -29,25 +32,12 @@ function escapeHTML(value = "") {
   return String(value).replace(/[&<>"']/g, ch => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
 }
 
-function showScreen(screenId) {
-  document.querySelectorAll(".screen").forEach(screen => screen.classList.add("hidden"));
-  $(screenId)?.classList.remove("hidden");
-  document.querySelectorAll(".bottom-nav [data-screen]").forEach(btn => {
-    btn.classList.toggle("nav-active", btn.dataset.screen === screenId);
-  });
-  document.getElementById("bottomMenuPanel")?.classList.remove("show");
-  if (screenId === "workCalendarScreen" && window.workCalendar) {
-    setTimeout(() => window.workCalendar.updateSize(), 80);
-  }
-}
-
-document.addEventListener("click", (event) => {
+document.addEventListener("click", event => {
   const opener = event.target.closest("[data-open-screen]");
-  if (opener) showScreen(opener.dataset.openScreen);
+  if (opener) window.micasaNavigateTo?.(opener.dataset.openScreen);
 });
 
 window.addEventListener("micasa:menu-updated", () => { if (activeHousehold) loadTodayMeals(); });
-window.addEventListener("micasa:shopping-updated", () => { if (activeHousehold) loadShoppingSummary(activeHousehold); });
 window.addEventListener("micasa:work-updated", () => { if (activeHousehold) { loadTodayWork(activeHousehold); loadWorkNotes(activeHousehold); } });
 window.addEventListener("micasa:profiles-updated", async () => {
   if (!activeHousehold) return;
@@ -55,40 +45,56 @@ window.addEventListener("micasa:profiles-updated", async () => {
   await Promise.all([loadTodayWork(activeHousehold), loadWorkNotes(activeHousehold)]);
 });
 
-window.addEventListener("micasa:household-ready", (event) => {
+window.addEventListener("micasa:household-ready", event => {
   const householdId = event.detail?.householdId || window.currentHouseholdId;
   if (!householdId) return;
   activeHousehold = householdId;
-  startDashboard(householdId).catch(err => console.error("No se pudo cargar Hoy en casa:", err));
+  startDashboard(householdId, event.detail).catch(err => console.error("No se pudo cargar Hoy en casa:", err));
+});
+window.addEventListener("micasa:household-cleared", () => {
+  activeHousehold = memberCacheHousehold = null;
+  memberCache = [];
+  ++memberLoadVersion;
+  if (stopTasks) stopTasks();
+  stopTasks = null;
+  $("homeTasks").replaceChildren();
+  $("dashboardFamilyProfiles").replaceChildren();
+  $("familyProfilesGrid").replaceChildren();
+  $("workMemberCards").replaceChildren();
+  $("todayFamilyWork").innerHTML='<p class="hub-empty">Cargando turnos…</p>';
+  $("homeWorkNotes").innerHTML='<li class="hub-empty">Cargando notas…</li>';
+  $("todayMeals").innerHTML='<p class="hub-empty">Cargando menú…</p>';
+  $("dashboardShoppingSummary").innerHTML='<strong>—</strong><span>productos pendientes</span>';
 });
 
-async function startDashboard(householdId) {
-  if (stopEvents) stopEvents();
+async function startDashboard(householdId, session = {}) {
   if (stopTasks) stopTasks();
   const now = new Date();
-  $("hubDate").textContent = now.toLocaleDateString("es-ES", { weekday:"long", day:"numeric", month:"long" });
-  await loadFamilyMembers(householdId);
-  await Promise.all([loadTodayMeals(), loadTodayWork(householdId), loadWorkNotes(householdId), loadShoppingSummary(householdId)]);
-  subscribeEvents(householdId);
+  $("hubDate").textContent = now.toLocaleDateString("es-ES", {weekday:"long",day:"numeric",month:"long"});
+  // Las suscripciones y el menú no esperan a las lecturas de los demás módulos.
   subscribeTasks(householdId);
+  const mealsPromise=loadTodayMeals();
+  await loadFamilyMembers(householdId,session);
+  if(activeHousehold!==householdId)return;
+  await Promise.all([mealsPromise,loadTodayWork(householdId),loadWorkNotes(householdId)]);
 }
 
-async function loadFamilyMembers(householdId) {
-  const householdSnap = await getDoc(doc(db, "households", householdId));
-  const memberMap = householdSnap.exists() ? householdSnap.data().members || {} : {};
-  const members = [];
-  for (const uid of Object.keys(memberMap)) {
+async function loadFamilyMembers(householdId, session = {}) {
+  const version=++memberLoadVersion;
+  const memberMap = session.members || (await getDoc(doc(db,"households",householdId))).data()?.members || {};
+  const profiles = await Promise.all(Object.keys(memberMap).map(async uid => {
     try {
-      const userSnap = await getDoc(doc(db, "users", uid));
-      if (!userSnap.exists()) continue;
-      members.push({ uid, ...userSnap.data() });
-    } catch (err) { console.warn("No se pudo leer perfil", uid, err); }
-  }
-  memberCache = members;
-  populateWorkMemberSelect(members);
-  renderProfiles(members);
+      if (uid===session.userId && session.profile) return {...session.profile,uid};
+      const snapshot=await getDoc(doc(db,"users",uid));
+      return snapshot.exists()?{...snapshot.data(),uid}:null;
+    } catch (error) { console.warn("No se pudo leer perfil",uid,error); return null; }
+  }));
+  if(version!==memberLoadVersion||activeHousehold!==householdId)return;
+  memberCache=profiles.filter(Boolean);
+  memberCacheHousehold=householdId;
+  populateWorkMemberSelect(memberCache);
+  renderProfiles(memberCache);
 }
-
 
 function populateWorkMemberSelect(members) {
   const select = $("workMemberSelect");
@@ -108,7 +114,7 @@ function populateWorkMemberSelect(members) {
     }
   } else {
     select.value = "";
-    window.selectedWorkMember = null;
+    if (window.selectedWorkMember) select.dispatchEvent(new Event("change", {bubbles:true}));
   }
   select.disabled = members.length === 0;
   select.setAttribute("aria-label", "Seleccionar miembro de la familia para consultar su calendario laboral");
@@ -258,6 +264,7 @@ async function loadTodayWork(householdId) {
       return { member, shifts };
     } catch (err) { return { member, shifts: [], error: true }; }
   }));
+  if (householdId !== activeHousehold) return;
   target.innerHTML = rows.map(({member, shifts, error}) => {
     const name = escapeHTML(member.name || "Miembro");
     const label = error ? "No disponible" : shifts.length ? shifts.map(s => escapeHTML(s.name || "Turno")).join(" + ") : "Sin turno registrado";
@@ -286,6 +293,7 @@ async function loadWorkNotes(householdId) {
         }
       });
     }));
+    if (householdId !== activeHousehold) return;
     allNotes.sort((a,b) => a.date.localeCompare(b.date));
     target.innerHTML = allNotes.length ? allNotes.slice(0,12).map(item => {
       const date = new Date(`${item.date}T00:00:00`).toLocaleDateString("es-ES", {day:"numeric", month:"short", year:"numeric"});
@@ -297,55 +305,103 @@ async function loadWorkNotes(householdId) {
   }
 }
 
-async function loadShoppingSummary(householdId) {
-  const target = $("dashboardShoppingSummary");
-  if (!target) return;
-  try {
-    const listsSnap = await getDocs(query(collection(db, "shoppingLists"), where("householdId", "==", householdId)));
-    let pending = 0;
-    for (const listDoc of listsSnap.docs) {
-      const products = await getDocs(collection(db, "shoppingLists", listDoc.id, "products"));
-      products.forEach(product => { if (!product.data().completed) pending++; });
-    }
-    target.innerHTML = `<strong>${pending}</strong><span>${pending === 1 ? "producto pendiente" : "productos pendientes"}</span>`;
-  } catch (err) {
-    target.innerHTML = '<strong>—</strong><span>sin datos disponibles</span>';
-  }
-}
+// Carrusel nativo: no se interceptan los gestos táctiles de Safari/iOS.
+const carousels = ["homeTodayEvents","homeWeekEvents"].map(id => ({
+  id, list:$(id), controls:document.querySelector(`[data-carousel-controls="${id}"]`),
+  hash:null, frame:0
+}));
 
-function subscribeEvents(householdId) {
-  const target = $("homeTodayEvents");
-  const weekTarget = $("homeWeekEvents");
-  if (!target || !weekTarget) return;
-  const today = localDateKey();
-  const start = new Date(); start.setHours(0,0,0,0);
-  const weekEnd = new Date(start); weekEnd.setDate(start.getDate() + (7 - (start.getDay() || 7)));
-  const endKey = localDateKey(weekEnd);
-  stopEvents = onSnapshot(collection(db, "households", householdId, "events"), snapshot => {
-    const events = snapshot.docs.map(d => ({id:d.id, ...d.data()})).sort((a,b) => `${a.date} ${a.time||""}`.localeCompare(`${b.date} ${b.time||""}`));
-    const todayEvents = events.filter(e => e.date === today);
-    const weekEvents = events.filter(e => e.date > today && e.date <= endKey);
-    const eventCard = (e) => {
-      const date = new Date(`${e.date}T00:00:00`);
-      const dateLabel = date.toLocaleDateString("es-ES", { weekday:"short", day:"numeric", month:"short" });
-      const title = e.shortTitle || e.description || "Evento";
-      const eventColor = /^#[0-9a-f]{3,8}$/i.test(String(e.color || "")) ? e.color : "#6b8fc5";
-      return `<li class="dashboard-event-slide" style="--event-color:${eventColor}">
-        <div class="dashboard-event-date"><span>${escapeHTML(dateLabel)}</span><strong>${escapeHTML(e.time || "Sin hora")}</strong></div>
-        <div class="dashboard-event-description"><strong>${escapeHTML(title)}</strong>${e.description && e.shortTitle ? `<p>${escapeHTML(e.description)}</p>` : ""}</div>
-      </li>`;
-    };
-    target.classList.toggle("dashboard-events-carousel", todayEvents.length > 1);
-    weekTarget.classList.toggle("dashboard-events-carousel", weekEvents.length > 1);
-    target.innerHTML = todayEvents.length ? todayEvents.map(eventCard).join("") : '<li class="hub-empty">No hay eventos para hoy.</li>';
-    weekTarget.innerHTML = weekEvents.length ? weekEvents.map(eventCard).join("") : '<li class="hub-empty">No hay más eventos esta semana.</li>';
+function visibleEventIndex(list, cards) {
+  let index=0, distance=Infinity;
+  for(let i=0;i<cards.length;i++){
+    const delta=Math.abs(cards[i].offsetLeft-cards[0].offsetLeft-list.scrollLeft);
+    if(delta<distance){index=i;distance=delta;}
+  }
+  return index;
+}
+function updateCarouselControls(carousel) {
+  const {list,controls}=carousel;
+  const cards=[...list.querySelectorAll(".dashboard-event-slide")];
+  const max=list.scrollWidth-list.clientWidth;
+  const overflow=cards.length>1&&max>3;
+  controls.classList.toggle("hidden",!overflow);
+  if(!overflow)return;
+  controls.querySelector('[data-carousel-step="-1"]').disabled=list.scrollLeft<=3;
+  controls.querySelector('[data-carousel-step="1"]').disabled=list.scrollLeft>=max-3;
+  const index=list.scrollLeft>=max-3?cards.length-1:visibleEventIndex(list,cards);
+  controls.querySelector(".carousel-position").textContent=`${index+1}/${cards.length}`;
+}
+for(const carousel of carousels){
+  const {list,controls}=carousel;
+  const queue=()=>{
+    if(carousel.frame)return;
+    carousel.frame=requestAnimationFrame(()=>{carousel.frame=0;updateCarouselControls(carousel);});
+  };
+  list.addEventListener("scroll",queue,{passive:true});
+  controls.addEventListener("click",event=>{
+    const button=event.target.closest("[data-carousel-step]");
+    if(!button)return;
+    const cards=[...list.querySelectorAll(".dashboard-event-slide")];
+    const distance=cards.length>1?cards[1].offsetLeft-cards[0].offsetLeft:list.clientWidth;
+    list.scrollBy({left:Number(button.dataset.carouselStep)*distance,behavior:window.matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth"});
+  });
+  list.addEventListener("click", event => {
+    const button=event.target.closest("[data-dashboard-event-id]");
+    if(button) window.dispatchEvent(new CustomEvent("micasa:open-event",{detail:{id:button.dataset.dashboardEventId}}));
+    if(event.target.closest("[data-retry-events]") && window.currentHouseholdId) startHouseholdEvents(window.currentHouseholdId,{retry:true});
+  });
+  if(typeof ResizeObserver!=="undefined") new ResizeObserver(queue).observe(list);
+  else window.addEventListener("resize",queue,{passive:true});
+}
+function eventCard(event) {
+  const dateLabel=new Date(event.date+"T00:00:00").toLocaleDateString("es-ES",{weekday:"short",day:"numeric",month:"short"});
+  const title=event.shortTitle||event.description||"Evento";
+  const color=/^#[0-9a-f]{6}$/i.test(event.color || "")?event.color:"#6b8fc5";
+  return `<li class="dashboard-event-slide" style="--event-color:${color}">
+    <button type="button" class="dashboard-event-open" data-dashboard-event-id="${escapeHTML(event.id)}">
+      <div class="dashboard-event-date"><span>${escapeHTML(dateLabel)}</span><strong>${escapeHTML(event.time || "Sin hora")}</strong></div>
+      <div class="dashboard-event-description"><strong>${escapeHTML(title)}</strong>${event.description&&event.shortTitle?`<p>${escapeHTML(event.description)}</p>`:""}</div>
+    </button>
+  </li>`;
+}
+function paintDashboardEvents(state) {
+  const today=localDateKey();
+  const weekEnd=new Date();weekEnd.setHours(0,0,0,0);
+  weekEnd.setDate(weekEnd.getDate()+(7-(weekEnd.getDay()||7)));
+  const end=localDateKey(weekEnd);
+  const groups=[state.events.filter(event=>event.date===today),state.events.filter(event=>event.date>today&&event.date<=end)];
+  carousels.forEach((carousel,index)=>{
+    const {list}=carousel, events=groups[index];
+    const loading=state.status==="loading"||state.status==="idle";
+    const hash=JSON.stringify([state.householdId,state.status,events]);
+    if(hash===carousel.hash)return;
+    const previousPosition=list.scrollLeft;
+    const previousHousehold=carousel.householdId;
+    carousel.hash=hash;carousel.householdId=state.householdId;
+    list.setAttribute("aria-busy",String(loading));
+    list.classList.toggle("is-single",events.length<=1);
+    if(loading && !events.length){
+      list.innerHTML='<li class="dashboard-event-loading" role="status"><span class="event-loading-line"></span><span class="event-loading-line short"></span><span class="event-loading-caption">Cargando eventos…</span></li>';
+    }else if(state.status==="error"&&!events.length){
+      list.innerHTML='<li class="dashboard-event-empty">No se han podido cargar los eventos. <button type="button" data-retry-events>Reintentar</button></li>';
+    }else if(events.length){
+      list.innerHTML=events.map(eventCard).join("");
+    }else{
+      list.innerHTML=`<li class="dashboard-event-empty">${index===0?"No hay eventos para hoy.":"No hay más eventos esta semana."}</li>`;
+    }
+    list.scrollLeft=previousHousehold===state.householdId?previousPosition:0;
+    requestAnimationFrame(()=>updateCarouselControls(carousel));
   });
 }
+subscribeHouseholdEvents(paintDashboardEvents);
+// Si la aplicación permanece abierta al cambiar el día, recalcula las fechas sin otra lectura.
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)paintDashboardEvents(getEventsState());});
 
 function subscribeTasks(householdId) {
   const target = $("homeTasks");
   if (!target) return;
   stopTasks = onSnapshot(collection(db, "households", householdId, "tasks"), snapshot => {
+    if (householdId !== activeHousehold) return;
     const tasks = snapshot.docs.map(d => d.data()).filter(task => !task.completed);
     target.innerHTML = tasks.length ? tasks.slice(0,5).map(task => `<li>${escapeHTML(task.title || "Tarea pendiente")}</li>`).join("") : '<li class="hub-empty">Todo al día. ¡Buen trabajo!</li>';
   });
