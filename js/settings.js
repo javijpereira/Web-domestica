@@ -77,3 +77,4 @@ window.addEventListener("micasa:household-cleared",()=>loadForProfile(null));
 $("darkModeToggle")?.addEventListener("change",event=>{preferences.theme=event.target.checked?"dark":"light";applyTheme(preferences.theme);persist();});
 $("resetDashboardSettings")?.addEventListener("click",()=>{preferences.sections={...DEFAULTS};preferences.order=[...DEFAULT_ORDER];applyDashboard();persist();});
 
+
