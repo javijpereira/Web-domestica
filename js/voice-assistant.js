@@ -1,375 +1,374 @@
 import { db, auth } from "../firebase.js";
-import {
-  collection, doc, getDoc, getDocs, addDoc, serverTimestamp, query, where
-} from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+import { collection, doc, getDoc, getDocs, addDoc, setDoc, writeBatch, query, where, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
+import { classifyShift, summarizeWorkDays, validQuota } from "./work-summary.js";
+import { clean, norm, dateKey, fromKey, midnight, plusDays, weekBounds, dayLabel, dayKeys, parseDate, parseRange, parseTime, parseProducts, intentOf } from "./voice-language.js?v=2.8";
+import { analyzeMeal, findLocalRecipes, uniqueIngredients } from "./recipe-engine.js?v=2.8";
 
-/*
- * Asistente contextual Mi Casa
- * - Entiende consultas cruzadas sin depender de la pantalla activa.
- * - Mantiene contexto de persona, fecha, lista y últimos temas.
- * - Permite preguntas de seguimiento ("¿y mañana?", "¿y Javi?").
- * - Resuelve compras, agenda, turnos y menú directamente desde Firestore.
- * Nota: el motor es local/reglado; no requiere API key ni envía datos familiares
- * a servicios externos de IA.
- */
-const $ = id => document.getElementById(id);
-const panel = $("voiceAssistantPanel"), status = $("voiceAssistantStatus");
-const transcript = $("voiceAssistantTranscript"), actions = $("voiceAssistantActions");
-const recognitionApi = window.SpeechRecognition || window.webkitSpeechRecognition;
-let recognition = null, busy = false;
-const context = {
-  lastIntent: null, personId: null, personName: null, date: null, rangeStart: null, rangeEnd: null,
-  listId: null, listName: null, lastAnswer: null, history: []
-};
-const CONTEXT_STORAGE_KEY = "micasa_voice_context_v2";
-try {
-  const saved = JSON.parse(sessionStorage.getItem(CONTEXT_STORAGE_KEY) || "null");
-  if (saved && typeof saved === "object") Object.assign(context, saved);
-} catch (_) {}
-function persistContext() {
-  try { sessionStorage.setItem(CONTEXT_STORAGE_KEY, JSON.stringify(context)); } catch (_) {}
+const $=id=>document.getElementById(id);
+const panel=$("voiceAssistantPanel"), status=$("voiceAssistantStatus"), transcript=$("voiceAssistantTranscript"), actions=$("voiceAssistantActions");
+const SpeechRecognition=window.SpeechRecognition||window.webkitSpeechRecognition;
+let recognition=null,busy=false,pending=null,session=0;
+let context={};
+const hid=()=>window.currentHouseholdId;
+const active=(stamp,home,user)=>stamp===session&&home===hid()&&user===auth.currentUser?.uid;
+const today=()=>midnight(new Date());
+const displayDay=d=>dayLabel(d);
+const sameDay=r=>dateKey(r.start)===dateKey(r.end);
+const period=r=>sameDay(r)?"el "+displayDay(r.start):"del "+displayDay(r.start)+" al "+displayDay(r.end);
+const nameOf=p=>p.name||p.displayName||"Miembro";
+function clearActions(){actions.replaceChildren();actions.classList.add("hidden");}
+function say(message){
+ if(!message)return;
+ status.textContent=message;
+ if("speechSynthesis" in window){
+  try{window.speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(message);u.lang="es-ES";u.rate=.98;
+   const voices=window.speechSynthesis.getVoices();const voice=voices.find(v=>v.lang==="es-ES"&&/natural|enhanced|premium/i.test(v.name))||voices.find(v=>v.lang==="es-ES");if(voice)u.voice=voice;
+   window.speechSynthesis.speak(u);
+  }catch(_){}
+ }
 }
-const DAY_KEYS = ["sunday","monday","tuesday","wednesday","thursday","friday","saturday"];
-const DAY_ES = ["domingo","lunes","martes","miércoles","jueves","viernes","sábado"];
-const MONTHS = {enero:0,febrero:1,marzo:2,abril:3,mayo:4,junio:5,julio:6,agosto:7,septiembre:8,setiembre:8,octubre:9,noviembre:10,diciembre:11};
-const NUMBERS = {un:"1",una:"1",uno:"1",dos:"2",tres:"3",cuatro:"4",cinco:"5",seis:"6",siete:"7",ocho:"8",nueve:"9",diez:"10"};
-
-function say(message) {
-  context.lastAnswer = message;
-  if (status) status.textContent = message;
-  if ("speechSynthesis" in window) {
-    window.speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(message);
-    u.lang = "es-ES"; u.rate = 1; window.speechSynthesis.speak(u);
+function setButtons(buttons){
+ clearActions();
+ for(const [label,onclick] of buttons){const b=document.createElement("button");b.type="button";b.textContent=label;b.onclick=onclick;actions.append(b);}
+ actions.classList.toggle("hidden",!buttons.length);
+}
+function cancelPending(){pending=null;clearActions();}
+function confirmDraft(message,execute){
+ pending={kind:"confirm",execute,home:hid(),user:auth.currentUser?.uid};
+ setButtons([["Confirmar",()=>runCommand("sí")],["Cancelar",()=>runCommand("cancelar")]]);
+ return message+" ¿Lo guardo?";
+}
+function rangeFor(raw,defaultRange=null,follow=false){
+ const r=parseRange(raw,new Date(),follow?context.range:null);
+ if(r){context.range={start:dateKey(r.start),end:dateKey(r.end),date:sameDay(r)?dateKey(r.start):null};return r;}
+ if(follow&&context.range)return {start:fromKey(context.range.start),end:fromKey(context.range.end)};
+ return defaultRange||{start:today(),end:today()};
+}
+async function members(){
+ const home=hid();const cached=window.micasaGetFamilyMembers?.(home);if(cached?.length)return cached;
+ const snap=await getDoc(doc(db,"households",home));
+ return (await Promise.all(Object.keys(snap.data()?.members||{}).map(async uid=>{
+  const u=await getDoc(doc(db,"users",uid));return u.exists()?{...u.data(),uid}:null;
+ }))).filter(Boolean);
+}
+function matchPerson(list,raw){
+ const t=" "+norm(raw)+" ";
+ if(/\b(yo|me quedan|me queda|mi horario|mis turnos|mis festivos|mis vacaciones|cuanto me|cuantos me|cuantas me|trabajo yo|libro yo)\b/.test(t))return list.find(p=>p.uid===auth.currentUser?.uid);
+ const found=list.filter(p=>{
+  const n=norm(nameOf(p)), words=n.split(" ").filter(w=>w.length>2);
+  return t.includes(" "+n+" ")||words.some(w=>t.includes(" "+w+" ")||(w==="javier"&&t.includes(" javi "))||(w==="francisco"&&t.includes(" paco ")));
+ });
+ return found.length===1?found[0]:null;
+}
+async function workRecords(p){
+ const snap=await getDocs(collection(db,"households",hid(),"workSchedules",p.uid,"days"));
+ return Object.fromEntries(snap.docs.map(d=>[d.id,d.data()]));
+}
+const shiftsOf=record=>(Array.isArray(record?.shifts)?record.shifts:[]).filter(s=>s.name);
+function shiftDescription(shifts){
+ return shifts.map(s=>s.name+(s.start&&s.end?" de "+s.start+" a "+s.end:"")).join(" y ");
+}
+async function answerWork(raw,follow=false,kind="work"){
+ const list=await members(), t=norm(raw);
+ const multiple=/\b(todos|todas|familia|quien|quienes|trabajan|libran)\b/.test(t) || (kind==="notes"&&!matchPerson(list,raw));
+ const person=matchPerson(list,raw)||(follow?list.find(p=>p.uid===context.person):null)||(list.length===1?list[0]:null);
+ if(!person&&!multiple){pending={kind:"person",intent:kind,raw};return "¿De quién quieres consultar el calendario? "+list.map(nameOf).join(", ")+".";}
+ if(person)context.person=person.uid;
+ if(kind==="quota"){
+  const p=person;if(!p)return "Dime de qué miembro quieres consultar los cupos.";
+  const requestedRange=parseRange(raw);
+  const year=Number(t.match(/\b20\d{2}\b/)?.[0]||requestedRange?.start.getFullYear()||new Date().getFullYear());
+  const [records,cfg]=await Promise.all([workRecords(p),getDoc(doc(db,"households",hid(),"workSchedules",p.uid))]);
+  const range=parseRange(raw),summary=summarizeWorkDays(records,year,range&&range.start.getMonth()===range.end.getMonth()&&!/anu|ano/.test(t)?range.start.getMonth()+1:null);
+  const annual=summarizeWorkDays(records,year);
+  const q=cfg.data()?.annualQuotas?.[year]||{};
+  const types=[["holiday","festivos"],["personal","asuntos propios"],["vacation","vacaciones"],["free","libres"],["work","de trabajo"]];
+  const selected=types.filter(([key,label])=>t.includes(label)||key==="work"&&/trabaj/.test(t)||key==="holiday"&&/festiv/.test(t));
+  return nameOf(p)+": "+(selected.length?selected:types).map(([key,label])=>{
+   const limit=validQuota(q[key]),used=annual.dates[key].length;
+   if(key==="holiday"||key==="personal")return limit===null?`${used} ${label} registrados en ${year}, sin cupo configurado`:`${used} ${label} registrados de ${limit}; ${Math.max(0,limit-used)} disponibles`+(used>limit?` (${used-limit} por encima del cupo)`:"");
+   return `${summary.dates[key].length} días ${label} registrados`;
+  }).join("; ")+".";
+ }
+ const next=/\b(cuando|proximo|proxima|siguiente)\b/.test(t)&&!parseRange(raw);
+ const fallback=next?{start:today(),end:plusDays(today(),60)}:kind==="notes"?{start:today(),end:plusDays(today(),7)}:{start:today(),end:today()};
+ const range=rangeFor(raw,fallback,follow);
+ const isRest=/\b(libra|libran|librar|libres?|descansa|descanso)\b/.test(t), isWork=/\b(trabaj[a-z]*|horario)\b/.test(t)&&!isRest;
+ const wanted=isRest?"free":isWork?"work":/vacacion/.test(t)?"vacation":/festiv/.test(t)?"holiday":/asuntos propios/.test(t)?"personal":null;
+ if(!follow||wanted)context.workCategory=wanted;
+ const category=wanted||(follow?context.workCategory:null);
+ const answers=await Promise.all((multiple?list:[person]).map(async p=>{
+  const records=await workRecords(p), rows=Object.entries(records).filter(([date])=>date>=dateKey(range.start)&&date<=dateKey(range.end)).sort(([a],[b])=>a.localeCompare(b));
+  if(kind==="notes")return nameOf(p)+": "+(rows.filter(([,v])=>v.note).map(([date,v])=>displayDay(fromKey(date))+": "+v.note).join("; ")||"no tiene notas registradas "+period(range))+".";
+  if(sameDay(range)){
+   const record=records[dateKey(range.start)],shifts=shiftsOf(record);
+   if(!shifts.length)return nameOf(p)+" no tiene turno registrado "+period(range)+".";
+   const categories=shifts.map(s=>classifyShift(s.name));
+   if(category==="free"&&categories.includes("free"))return nameOf(p)+" libra "+period(range)+".";
+   return nameOf(p)+" tiene "+shiftDescription(shifts)+" "+period(range)+".";
   }
+  const matches=rows.filter(([,rec])=>shiftsOf(rec).some(s=>!category||classifyShift(s.name)===category));
+  if(!matches.length)return "No encuentro "+(category==="free"?"días libres":category==="work"?"jornadas de trabajo":"turnos")+" registrados para "+nameOf(p)+" "+period(range)+".";
+  const chosen=next?matches.slice(0,1):matches.slice(0,15);
+  return nameOf(p)+": "+chosen.map(([date,v])=>displayDay(fromKey(date))+", "+shiftDescription(shiftsOf(v))).join("; ")+(matches.length>15&&!next?`. Hay ${matches.length-15} días más registrados.`:"")+".";
+ }));
+ return answers.join(" ");
 }
-function showTranscript(value) {
-  if (transcript) { transcript.textContent = value; transcript.classList.remove("hidden"); }
+async function answerEvents(raw,follow=false,providedRange=null){
+ const range=providedRange||rangeFor(raw,{start:today(),end:today()},follow);
+ const snap=await getDocs(collection(db,"households",hid(),"events"));
+ const events=snap.docs.map(d=>d.data()).filter(e=>e.date>=dateKey(range.start)&&e.date<=dateKey(range.end)).sort((a,b)=>(a.date+" "+(a.time||"")).localeCompare(b.date+" "+(b.time||"")));
+ if(!events.length)return "No hay eventos apuntados "+period(range)+".";
+ return `Tenéis ${events.length} ${events.length===1?"evento":"eventos"} ${period(range)}: `+events.slice(0,12).map(e=>(e.shortTitle||e.description||"Evento")+", "+displayDay(fromKey(e.date))+(e.time?" a las "+e.time:"")).join("; ")+(events.length>12?". Hay más en el calendario":"")+".";
 }
-function clearActions() { if (actions) { actions.innerHTML = ""; actions.classList.add("hidden"); } }
-function norm(v) {
-  return String(v || "").toLocaleLowerCase("es-ES").normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "").replace(/[¿?¡!.,;:]/g, " ")
-    .replace(/\s+/g, " ").trim();
+async function menuData(date){
+ const start=weekBounds(date).start,snap=await getDoc(doc(db,"households",hid(),"menus",dateKey(start)));
+ return snap.data()||{};
 }
-function householdId() { return window.currentHouseholdId || null; }
-function dateKey(d) { return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`; }
-function dateAtMidnight(d) { const x = new Date(d); x.setHours(0,0,0,0); return x; }
-function weekBounds(date = new Date()) {
-  const start = dateAtMidnight(date);
-  start.setDate(start.getDate() - ((start.getDay()+6)%7));
-  const end = new Date(start); end.setDate(end.getDate()+6);
-  return {start,end};
+async function answerMenu(raw,follow=false,providedRange=null){
+ const t=norm(raw),range=providedRange||rangeFor(raw,/\b(menu|menus)\b/.test(t)&&!/\b(hoy|manana|ayer)\b/.test(t)?weekBounds(today()):{start:today(),end:today()},follow);
+ let type=/\b(cena|cenar|cenamos)\b/.test(t)?"dinner":/\b(comida|comer|comemos|almuerzo)\b/.test(t)?"lunch":null;
+ if(!type&&follow)type=context.mealType;
+ context.mealType=type;
+ if(/\bdesayuno\b/.test(t))return "El menú de MiCasa guarda comidas y cenas, no desayunos.";
+ if(plusDays(range.start,31)<range.end)return "Puedo consultarte hasta un mes de menú. Dime qué semana te interesa.";
+ const cache={}, out=[];
+ for(let d=range.start;d<=range.end;d=plusDays(d,1)){
+  const key=dateKey(weekBounds(d).start);if(!cache[key])cache[key]=await menuData(d);
+  const m=cache[key][dayKeys[d.getDay()]]||{};
+  if(type)out.push(`${displayDay(d)}: ${m[type]||"sin "+(type==="lunch"?"comida":"cena")+" apuntada"}`);
+  else out.push(`${displayDay(d)}: para comer ${m.lunch||"sin apuntar"}, para cenar ${m.dinner||"sin apuntar"}`);
+ }
+ return (sameDay(range)?"En el menú, ":"Así está el menú: ")+out.join("; ")+".";
 }
-function dateLabel(d) {
-  return d.toLocaleDateString("es-ES",{weekday:"long",day:"numeric",month:"long"});
+async function lists(includeArchived=false){
+ const snap=await getDocs(query(collection(db,"shoppingLists"),where("householdId","==",hid())));
+ return snap.docs.map(d=>({id:d.id,...d.data()})).filter(l=>includeArchived||l.archived!==true);
 }
-function parseDate(text, base = new Date()) {
-  const t = norm(text), today = dateAtMidnight(base);
-  if (/\bpasado manana\b/.test(t)) { const d=new Date(today); d.setDate(d.getDate()+2); return d; }
-  if (/\bmanana\b/.test(t)) { const d=new Date(today); d.setDate(d.getDate()+1); return d; }
-  if (/\bayer\b/.test(t)) { const d=new Date(today); d.setDate(d.getDate()-1); return d; }
-  if (/\bhoy\b/.test(t)) return today;
-  const named = t.match(/\b(\d{1,2})\s+de\s+(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)(?:\s+de\s+(\d{4}))?\b/);
-  if (named) {
-    let y = +(named[3] || today.getFullYear());
-    let d = new Date(y, MONTHS[named[2]], +named[1]);
-    if (!named[3] && d < today) d.setFullYear(y+1);
-    return d;
-  }
-  const numeric = t.match(/\b(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?\b/);
-  if (numeric) return new Date(+(numeric[3] || today.getFullYear()), +numeric[2]-1, +numeric[1]);
-  for (const [name, idx] of Object.entries({domingo:0,lunes:1,martes:2,miercoles:3,jueves:4,viernes:5,sabado:6})) {
-    if (new RegExp(`\\b${name}\\b`).test(t)) {
-      const d = new Date(today), delta = (idx-d.getDay()+7)%7;
-      d.setDate(d.getDate() + (delta || (/\bproximo\b/.test(t) ? 7 : 0)));
-      return d;
-    }
-  }
-  return null;
+function findList(all,raw,allowContext=false){
+ const t=" "+norm(raw)+" ";
+ const match=all.filter(l=>norm(l.name)&&t.includes(" "+norm(l.name)+" ")).sort((a,b)=>b.name.length-a.name.length);
+ if(match.length)return match[0];
+ if(allowContext&&context.list)return all.find(l=>l.id===context.list);
+ const current=window.micasaGetCurrentListId?.();
+ return all.find(l=>l.id===current)||(all.length===1?all[0]:null);
 }
-function isThisWeek(t) { return /\b(esta semana|esta semana|durante la semana|la semana)\b/.test(t); }
-function dateRangeFromText(t) {
-  const now = new Date();
-  if (/\b(esta semana|durante la semana)\b/.test(t)) {
-    const r=weekBounds(now); context.rangeStart=dateKey(r.start); context.rangeEnd=dateKey(r.end); return r;
-  }
-  if (/\b(la semana que viene|semana que viene|proxima semana|semana proxima)\b/.test(t)) {
-    const d = new Date(now); d.setDate(d.getDate()+7);
-    const r=weekBounds(d); context.rangeStart=dateKey(r.start); context.rangeEnd=dateKey(r.end); return r;
-  }
-  // En una pregunta de seguimiento, "¿y el viernes?" se interpreta
-  // dentro de la semana que se estaba consultando.
-  if (context.rangeStart && context.rangeEnd) {
-    const weekday = t.match(/\b(domingo|lunes|martes|miercoles|jueves|viernes|sabado)\b/);
-    if (weekday) {
-      const idx={domingo:0,lunes:1,martes:2,miercoles:3,jueves:4,viernes:5,sabado:6}[weekday[1]];
-      const start=new Date(`${context.rangeStart}T00:00:00`);
-      const end=new Date(`${context.rangeEnd}T00:00:00`);
-      for(let d=new Date(start);d<=end;d.setDate(d.getDate()+1)) {
-        if(d.getDay()===idx) {
-          const day=new Date(d);
-          const r={start:dateAtMidnight(day),end:dateAtMidnight(day)};
-          context.date=dateKey(day); return r;
-        }
-      }
-    }
-  }
-  const d = parseDate(t);
-  if(d) {
-    const r={start:dateAtMidnight(d),end:dateAtMidnight(d)};
-    context.date=dateKey(d); context.rangeStart=null; context.rangeEnd=null; return r;
-  }
-  return null;
-}
-async function getMembers() {
-  const hid=householdId(); if(!hid) return [];
-  const hs=await getDoc(doc(db,"households",hid));
-  const map=hs.exists()?(hs.data().members||{}):{};
-  const result=[];
-  for (const uid of Object.keys(map)) {
-    const us=await getDoc(doc(db,"users",uid));
-    if(us.exists()) result.push({uid,...us.data()});
-  }
-  return result;
-}
-function matchPerson(members,text) {
-  const t=norm(text);
-  return members.find(m=>{
-    const full=norm(m.name||m.displayName||"");
-    if(!full) return false;
-    return t.includes(full) || full.split(" ").some(w=>w.length>2 && new RegExp(`\\b${w}\\b`).test(t));
-  });
-}
-function resolveDate(t) {
-  const parsed=parseDate(t);
-  if(parsed) { context.date=dateKey(parsed); return parsed; }
-  if (/\b(ese dia|ese mismo dia|entonces|y ese dia)\b/.test(t) && context.date) {
-    const d=new Date(`${context.date}T00:00:00`); return d;
-  }
-  if (/\b(y|para) (manana|pasado manana)\b/.test(t)) {
-    const d=context.date?new Date(`${context.date}T00:00:00`):dateAtMidnight(new Date());
-    d.setDate(d.getDate()+(t.includes("pasado")?2:1)); context.date=dateKey(d); return d;
-  }
-  return null;
-}
-function intentOf(t) {
-  if (/\b(que hay en|que tenemos en|que falta en|que queda en|lista de la compra|lista de mercadona|ver la compra|productos de la lista)\b/.test(t)) return "shopping_read";
-  if (/\b(anade|agrega|mete|apunta|incluye|pon|comprame|comprar)\b/.test(t) && /\b(lista|compra|mercadona|supermercado|kilo|litro|filetes|tomates|leche|pan)\b/.test(t)) return "shopping_add";
-  if (/\b(cena|cenar|comida|comer|almuerzo|desayuno|menu|menus|que comemos|que cenamos)\b/.test(t)) return "menu";
-  if (/\b(anade|agrega|mete|apunta|crea|crear|nuevo|nueva)\b/.test(t) && /\b(evento|eventos|cita)\b/.test(t)) return "create_event";
-  if (/\b(agenda|evento|eventos|cita|tenemos algo|que tenemos|que hay)\b/.test(t)) return "agenda";
-  if (/\b(libra|libr(e|a)|descansa|descanso|dias libres|turno|trabaja|trabajar|horario laboral)\b/.test(t)) return "work";
-  if (/\b(resumen|que tenemos hoy|que tenemos esta semana|plan de hoy|planificacion)\b/.test(t)) return "overview";
-  if (/\b(anade|agrega|mete|apunta|crea|crear|nuevo evento)\b/.test(t)) return "create_event";
-  return null;
-}
-function isFollowUp(t) {
-  return /^(y |y si |y el |y la |y los |y las |entonces |¿y |tambien |¿tambien|ese dia|esa semana|mañana|manana|pasado mañana|pasado manana)/.test(t) ||
-    /^(¿?y (mañana|manana|hoy|el lunes|el martes|el miercoles|el jueves|el viernes|el sabado|el domingo))/.test(t);
-}
-function splitRequests(raw) {
-  // Separar órdenes explícitamente encadenadas, sin romper "añade pan y leche".
-  return raw.replace(/\?\s*¿/g, "?|||¿")
-    .split(/\|\|\||\s+(?:y ademas|ademas|tambien quiero|por otra parte|despues dime|y tenemos algo|y que hay|y dime)\s+/i)
-    .map(x=>x.trim()).filter(Boolean);
-}
-async function runCommand(rawText) {
-  if (busy) return;
-  const raw=String(rawText||"").trim(); if(!raw) return;
-  busy=true; clearActions(); showTranscript(`«${raw}»`);
-  context.history.push({role:"user",text:raw,at:Date.now()});
-  context.history=context.history.slice(-12);
-  persistContext();
-  try {
-    const requests=splitRequests(raw), answers=[];
-    for(const request of requests) {
-      const t=norm(request);
-      let intent=intentOf(t);
-      if(!intent && isFollowUp(t) && context.lastIntent) intent=context.lastIntent;
-      if(!intent && context.lastIntent==="work" && (resolveDate(t)||/\b(esta semana|y javi|y ella|y el)\b/.test(t))) intent="work";
-      if(!intent && context.lastIntent==="agenda" && (resolveDate(t)||/\b(esta semana|y manana|y mañana)\b/.test(t))) intent="agenda";
-      if(!intent && context.lastIntent==="menu" && (resolveDate(t)||/\b(esta semana|y manana|y mañana)\b/.test(t))) intent="menu";
-      if(!intent && context.lastIntent==="shopping_read" && /\b(esa|la|misma) lista\b/.test(t)) intent="shopping_read";
-      let result;
-      switch(intent) {
-        case "shopping_add": result=await addShoppingItem(request); break;
-        case "shopping_read": result=await readShoppingList(request); break;
-        case "work": result=await answerWork(request,t); break;
-        case "agenda": result=await answerAgenda(request,t); break;
-        case "menu": result=await answerMenu(request,t); break;
-        case "overview": result=await answerOverview(); break;
-        case "create_event": result=prepareEvent(request,t); break;
-        default:
-          if (isFollowUp(t) && context.lastIntent==="work") result=await answerWork(request,t);
-          else result="Puedo consultar y cruzar compras, eventos, turnos y menús. Prueba: «¿Qué tiene Javi esta semana?» o «añade filetes a Mercadona».";
-      }
-      if(result) answers.push(result);
-      if(intent) context.lastIntent=intent;
-    }
-    const response=answers.join(" ");
-    if(response) say(response);
-    persistContext();
-  } catch(e) {
-    console.error("Error en el asistente contextual:",e);
-    say("He tenido un problema al consultar los datos de casa. Comprueba la conexión e inténtalo de nuevo.");
-  } finally { busy=false; }
-}
-
-async function answerWork(raw,t) {
-  const hid=householdId(); if(!hid) return "Inicia sesión para consultar los turnos.";
-  const members=await getMembers();
-  const person=matchPerson(members,t) || (context.personId?members.find(m=>m.uid===context.personId):null) || (members.length===1?members[0]:null);
-  if(!person) return "¿De qué persona quieres consultar los turnos? Dime su nombre y lo tendré en cuenta para las siguientes preguntas.";
-  context.personId=person.uid; context.personName=person.name||person.displayName;
-  let range=dateRangeFromText(t);
-  // Si solo se cambia de persona ("¿y María?"), se conserva el periodo anterior.
-  if(!range && context.rangeStart && context.rangeEnd) {
-    range={start:new Date(`${context.rangeStart}T00:00:00`),end:new Date(`${context.rangeEnd}T00:00:00`)};
-  }
-  if(!range && context.date) {
-    const d=new Date(`${context.date}T00:00:00`);
-    range={start:d,end:d};
-  }
-  if(!range) return `¿Quieres consultar los turnos de ${context.personName} hoy, en una fecha concreta o esta semana?`;
-
-  const isRestQuestion=/\b(libra|libre|descansa|descanso|dias libres)\b/.test(t);
-  const isWorkQuestion=/\b(trabaja|trabajar|trabajando|turno|turnos)\b/.test(t) && !isRestQuestion;
-  const records=[];
-  for(let d=new Date(range.start);d<=range.end;d.setDate(d.getDate()+1)) {
-    const day=new Date(d);
-    const snap=await getDoc(doc(db,"households",hid,"workSchedules",person.uid,"days",dateKey(day)));
-    const shifts=snap.exists()?(snap.data().shifts||[]):[];
-    records.push({date:day,shifts});
-  }
-  const single=range.start.getTime()===range.end.getTime();
-  if(single) {
-    const item=records[0];
-    if(!item.shifts.length) return `${context.personName} libra el ${dateLabel(item.date)}.`;
-    return `${context.personName} trabaja el ${dateLabel(item.date)}${item.shifts.length?`: ${item.shifts.map(s=>`${s.name||"turno"}${s.start&&s.end?` de ${s.start} a ${s.end}`:""}`).join(" y ")}`:""}.`;
-  }
-  const selected=records.filter(x=>isWorkQuestion?x.shifts.length>0:!x.shifts.length);
-  if(!selected.length) {
-    return isWorkQuestion
-      ? `No encuentro turnos de trabajo de ${context.personName} en esa semana.`
-      : `${context.personName} no tiene días libres en esa semana.`;
-  }
-  const labels=selected.map(x=>dateLabel(x.date));
-  if(isWorkQuestion) return `${context.personName} trabaja ${labels.join(", ")}.`;
-  return `${context.personName} libra ${labels.length===1?"el ":"los días "}${labels.join(", ")}.`;
-}
-async function answerAgenda(raw,t) {
-  const hid=householdId(); if(!hid) return "Inicia sesión para consultar el calendario.";
-  const snap=await getDocs(collection(db,"households",hid,"events"));
-  let range=dateRangeFromText(t);
-  if(!range) range={start:dateAtMidnight(new Date()),end:dateAtMidnight(new Date())};
-  const events=snap.docs.map(d=>({id:d.id,...d.data()})).filter(e=>{
-    if(!e.date) return false;
-    const d=new Date(`${e.date}T00:00:00`); return d>=range.start&&d<=range.end;
-  }).sort((a,b)=>`${a.date} ${a.time||""}`.localeCompare(`${b.date} ${b.time||""}`));
-  const period=range.start.getTime()===range.end.getTime()?dateLabel(range.start):`del ${dateLabel(range.start)} al ${dateLabel(range.end)}`;
-  if(!events.length) return `No tenéis eventos apuntados en el calendario ${period}.`;
-  return `Tenéis ${events.length} ${events.length===1?"evento":"eventos"} ${period}: ${events.slice(0,8).map(e=>`${e.shortTitle||e.description||"Evento"}, ${dateLabel(new Date(`${e.date}T00:00:00`))}${e.time?` a las ${e.time}`:""}`).join("; ")}${events.length>8?". Hay más eventos":""}.`;
-}
-async function answerMenu(raw,t) {
-  const hid=householdId(); if(!hid) return "Inicia sesión para consultar el menú.";
-  const date=resolveDate(t)||dateAtMidnight(new Date()), day=DAY_KEYS[date.getDay()];
-  const {start}=weekBounds(date), weekId=dateKey(start);
-  const snap=await getDoc(doc(db,"households",hid,"menus",weekId));
-  if(!snap.exists()) return `No hay un menú semanal guardado para la semana del ${dateLabel(start)}.`;
-  const data=snap.data(), meals=data[day]||{};
-  const asksLunch=/comida|comer|almuerzo/.test(norm(t)) && !/cena|cenar/.test(norm(t));
-  if(asksLunch) return meals.lunch?`${dateLabel(date)} tenéis ${meals.lunch} para comer.`:`No hay comida apuntada para ${dateLabel(date)}.`;
-  if(/menu|menus|semana/.test(norm(t)) && !/cena|cenar|comida|comer/.test(norm(t))) {
-    const labels=[];
-    for(let i=0;i<7;i++){const d=new Date(start);d.setDate(d.getDate()+i);const m=data[DAY_KEYS[d.getDay()]]||{};if(m.lunch||m.dinner)labels.push(`${DAY_ES[d.getDay()]}: comida ${m.lunch||"sin apuntar"} y cena ${m.dinner||"sin apuntar"}`);}
-    return labels.length?`Este es el menú de la semana: ${labels.join("; ")}.`:"El menú de esta semana está vacío.";
-  }
-  const meal= /desayuno/.test(norm(t))?"breakfast":"dinner";
-  return meals[meal]?`${meal==="dinner"?"Para cenar":"Para desayunar"} ${dateLabel(date)} tenéis ${meals[meal]}.`:`No hay ${meal==="dinner"?"cena":"desayuno"} apuntada para ${dateLabel(date)}.`;
-}
-async function getShoppingLists() {
-  const hid=householdId(); if(!hid) return [];
-  const snap=await getDocs(query(collection(db,"shoppingLists"),where("householdId","==",hid)));
-  return snap.docs.map(d=>({id:d.id,...d.data()}));
-}
-function pickList(lists,t) {
-  const named=lists.find(l=>norm(t).includes(norm(l.name||"")));
-  if(named) return named;
-  if(context.listId) return lists.find(l=>l.id===context.listId)||null;
-  const current=window.micasaGetCurrentListId?.();
-  return lists.find(l=>l.id===current)|| (lists.length===1?lists[0]:null);
-}
-async function addShoppingItem(raw) {
-  const lists=await getShoppingLists();
-  const list=pickList(lists,norm(raw).includes("mercadona")?"mercadona":raw);
-  if(!list) return lists.length?"¿A qué lista lo añado? Dime, por ejemplo, «a Mercadona».":"Todavía no hay listas de la compra creadas.";
-  let item=raw.replace(/^.*?\b(?:añade(?:me)?|anade(?:me)?|agrega(?:me)?|mete|apunta|incluye|pon|comprame|comprar|necesito)\b\s*/i,"");
-  item=item.replace(/\s+(?:en|a)\s+(?:la\s+)?lista(?:\s+de\s+[\wáéíóúñ ]+)?\s*$/i,"").replace(/\s+de\s+mercadona\s*$/i,"").replace(/\s+por favor\s*$/i,"").trim();
-  item=item.replace(/^(?:a|en)\s+la\s+lista\s+(?:de\s+)?[\wáéíóúñ ]+\s+/i,"").trim();
-  let qty="1";
-  const q=norm(item).match(/^(\d+(?:[.,]\d+)?|un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)(?:\s+(kilos?|kg|gramos?|g|litros?|l|unidades?|paquetes?|botes?))?(?:\s+de)?\s+(.+)$/);
-  if(q){qty=`${NUMBERS[q[1]]||q[1].replace(",",".")}${q[2]?` ${q[2]}`:""}`;item=q[3];}
-  if(!item) return "¿Qué producto quieres que añada?";
-  await addDoc(collection(db,"shoppingLists",list.id,"products"),{
-    name:item,qty,price:0,completed:false,createdAt:serverTimestamp(),source:"voice"
-  });
-  context.listId=list.id;context.listName=list.name;
-  window.dispatchEvent(new CustomEvent("micasa:shopping-updated"));
-  return `He añadido ${qty} ${item} a ${list.name}.`;
-}
-async function readShoppingList(raw) {
-  const lists=await getShoppingLists();
-  const list=pickList(lists,raw);
-  if(!list) return lists.length?`¿Qué lista quieres consultar? Tienes: ${lists.map(l=>l.name).join(", ")}.`:"No hay listas de la compra creadas.";
-  context.listId=list.id;context.listName=list.name;
-  const snap=await getDocs(collection(db,"shoppingLists",list.id,"products"));
+async function answerShop(raw,follow=false){
+ const all=await lists(/\b(guardadas|archivadas)\b/.test(norm(raw)));
+ const t=norm(raw);
+ if(/\b(listas (guardadas|archivadas))\b/.test(t)){const archived=all.filter(x=>x.archived);return archived.length?"Tienes guardadas "+archived.map(l=>l.name).join(", ")+".":"No hay listas guardadas.";}
+ if(!all.length)return "Todavía no tienes listas activas de la compra.";
+ const selected=findList(all,raw,follow);
+ const allMode=/\b(todas|total|cuantas listas|que listas|listas activas)\b/.test(t)||!selected;
+ const targets=allMode?all:[selected];if(selected)context.list=selected.id;
+ const results=await Promise.all(targets.map(async l=>{
+  const snap=await getDocs(collection(db,"shoppingLists",l.id,"products"));
   const products=snap.docs.map(d=>d.data()).filter(p=>!p.completed);
-  return products.length?`En ${list.name} quedan ${products.length} productos: ${products.slice(0,15).map(p=>`${p.qty||"1"} ${p.name}`).join(", ")}${products.length>15?". Y algunos más":""}.`:`La lista ${list.name} está vacía o todos sus productos están marcados como comprados.`;
+  if(/\b(coste|precio|cuanto cuesta|total en euros|gasto)\b/.test(t)){
+   const total=products.reduce((v,p)=>v+(Number(p.price)||0)*(Number(p.qty)||0),0);
+   return l.name+": "+total.toLocaleString("es-ES",{style:"currency",currency:"EUR"})+" de productos pendientes con precio y cantidad numérica";
+  }
+  return l.name+": "+(products.length?products.length+" pendientes ("+products.map(p=>(p.qty||"1")+" "+p.name).join(", ")+")":"ningún producto pendiente");
+ }));
+ return results.join("; ")+".";
 }
-async function answerOverview() {
-  const parts=await Promise.all([answerAgenda("hoy","hoy"),answerMenu("cena de hoy","hoy")]);
-  return parts.join(" Además, ");
+function removeListSuffix(raw,list){
+ let value=String(raw).replace(/\s+(?:por favor)[.!?]*$/i,"").trim();
+ const suffix=value.match(/\s+(?:a|en|de|para)\s+(?:la\s+)?(?:lista(?:\s+de)?\s+)?(.+)$/i);
+ if(suffix&&list&&norm(suffix[1])===norm(list.name))value=value.slice(0,suffix.index);
+ return value.replace(/\s+(?:a|en|para)\s+(?:la\s+)?lista(?:\s+de\s+la\s+compra)?[.!?]*$/i,"").trim();
 }
-function prepareEvent(raw,t) {
-  const date=resolveDate(t);
-  if(!date) return "Para preparar el evento necesito una fecha. Por ejemplo: «añade dentista mañana a las cinco».";
-  const tm=t.match(/\b(?:a las|a la)\s+(\d{1,2})(?::(\d{2}))?\b/);
-  const time=tm?`${String(+tm[1]).padStart(2,"0")}:${tm[2]||"00"}`:"09:00";
-  const title=raw.replace(/^.*?\b(?:añade(?:me)?|anade(?:me)?|crea|crear|apunta|nuevo evento|evento)\b\s*/i,"")
-    .replace(/\s+el\s+.+$/i,"").replace(/\s+(?:mañana|manana|hoy)\b.*$/i,"").replace(/\s+(?:a las|a la)\s+\d{1,2}(?::\d{2})?.*$/i,"").trim()||"Nuevo evento";
-  if (!window.micasaOpenAddEvent) return "El editor de eventos todavía no está disponible.";
-  window.micasaNavigateTo?.("calendarScreen");
-  window.micasaOpenAddEvent(dateKey(date),{time,title,description:title});
-  return `He preparado «${title}» para el ${dateLabel(date)} a las ${time}. Revísalo y pulsa Guardar para confirmarlo.`;
+async function stageShop(raw,products=null,follow=false,chosen=null){
+ const all=await lists();
+ if(!all.length)return "Primero crea una lista en Compras.";
+ const explicit=all.filter(l=>norm(l.name)&&(" "+norm(raw)+" ").includes(" "+norm(l.name)+" ")).sort((a,b)=>b.name.length-a.name.length)[0];
+ const requested=String(raw).match(/\s+(?:a|en)\s+(?:la\s+)?lista\s+de\s+(.+)$/i);
+ if(requested&&!explicit&&!chosen&&!/^la compra$/i.test(requested[1]))return "No encuentro esa lista activa. Tienes "+all.map(l=>l.name).join(", ")+".";
+ const list=chosen||explicit||findList(all,raw,follow);
+ if(!products){
+  if(/\bingredientes\b/.test(norm(raw))&&context.ingredients?.length)products=context.ingredients.map(name=>({name,qty:"1"}));
+  else {
+   const value=removeListSuffix(raw,list);
+   // Si se indicó una lista desconocida, no tratarla como parte del producto.
+   if(!list&&/\s+(?:a|en)\s+(?:la\s+)?lista\s+de\s+/i.test(value))return "No encuentro esa lista activa. Tienes "+all.map(l=>l.name).join(", ")+".";
+   products=parseProducts(value);
+  }
+ }
+ if(products.length>100)return "Hay demasiados productos para una sola orden. Divídela en varias peticiones.";
+ if(!products.length||products.every(p=>/^(la )?lista( de la compra)?$/i.test(p.name))){pending={kind:"products",list};return "¿Qué productos quieres añadir?";}
+ if(!list){
+  pending={kind:"list",products};
+  setButtons(all.map(l=>[l.name||"Lista",()=>runCommand(l.name)]));
+  return "¿En qué lista los pongo? "+all.map(l=>l.name).join(", ")+".";
+ }
+ context.list=list.id;
+ const home=hid(),user=auth.currentUser?.uid,stamp=session;
+ return confirmDraft("Voy a añadir "+products.map(p=>p.qty+" "+p.name).join(", ")+" a "+list.name+".",async()=>{
+  const latest=await getDoc(doc(db,"shoppingLists",list.id));
+  if(!active(stamp,home,user)||!latest.exists()||latest.data().householdId!==home||latest.data().archived===true)throw Error("Lista no disponible");
+  const batch=writeBatch(db),ref=collection(db,"shoppingLists",list.id,"products");
+  for(const p of products)batch.set(doc(ref),{...p,price:0,completed:false,createdAt:serverTimestamp(),source:"voice"});
+  await batch.commit();
+  window.dispatchEvent(new CustomEvent("micasa:shopping-updated"));
+  return "Listo, he añadido "+products.map(p=>p.name).join(", ")+" a "+list.name+".";
+ });
+}
+function eventTitle(raw){
+ return String(raw).replace(/^\s*(?:por favor\s+)?(?:añade(?:me)?|anade(?:me)?|agrega(?:me)?|crea(?:me)?|apunta(?:me)?|programa|agenda|pon(?:me)?)\s+/i,"")
+ .replace(/^(?:un|una)\s+/i,"").replace(/^evento\s*(?:de|para|llamado)?\s*/i,"")
+ .replace(/\s+(?:el\s+|este\s+|para\s+(?:el\s+)?)?(?:pasado mañana|mañana|manana|hoy|lunes|martes|miércoles|miercoles|jueves|viernes|sábado|sabado|domingo|\d{1,2}\s+de\s+\w+|\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?|\d{4}-\d{2}-\d{2}|día\s+\d+).*$/i,"")
+ .replace(/\s+a las?\s+.*$/i,"").replace(/\s+por favor.*$/i,"").trim();
+}
+function stageEvent(raw,draft={}){
+ const title=eventTitle(raw);
+ if(!draft.title&&title&&!parseDate(title)&&!/^(cita|evento|un evento|una cita)$/i.test(title)&&!/^a las?/i.test(title))draft.title=title;
+ const date=draft.ambiguousTime&&/^(de la )?manana$/.test(norm(raw))?null:parseDate(raw);if(date)draft.date=dateKey(date);
+ const time=parseTime(raw);
+ if(time){
+  const ambiguous=+time.slice(0,2)>0&&+time.slice(0,2)<12&&!/\b(de la manana|de la tarde|de la noche|am|pm)\b/.test(clean(raw))&&!/\d{1,2}[:.]\d{2}/.test(raw);
+  if(ambiguous){draft.ambiguousTime=time;delete draft.time;}else {draft.time=time;delete draft.ambiguousTime;}
+ }
+ if(draft.ambiguousTime&&/\b(tarde|noche|manana)\b/.test(norm(raw))&&!date){
+  const h=Number(draft.ambiguousTime.slice(0,2))+( /tarde|noche/.test(norm(raw))?12:0);draft.time=String(h).padStart(2,"0")+draft.ambiguousTime.slice(2);delete draft.ambiguousTime;
+ }
+ if(draft.ambiguousTime&&/^(de la )?manana$/.test(norm(raw))){draft.time=draft.ambiguousTime;delete draft.ambiguousTime;}
+ if(!draft.title){pending={kind:"event",draft};return "¿Qué evento quieres apuntar?";}
+ if(!draft.date){pending={kind:"event",draft};return "¿Qué día será "+draft.title+"?";}
+ if(!draft.time){pending={kind:"event",draft};return draft.ambiguousTime?"¿A las "+Number(draft.ambiguousTime.slice(0,2))+" de la mañana o de la tarde?":"¿A qué hora será "+draft.title+"?";}
+ cancelPending();
+ panel.classList.add("hidden");
+ window.micasaNavigateTo?.("calendarScreen");
+ window.micasaOpenAddEvent?.(draft.date,{title:draft.title,description:draft.title,time:draft.time});
+ return "Te he preparado "+draft.title+" para el "+displayDay(fromKey(draft.date))+" a las "+draft.time+". Revisa los detalles y toca Guardar evento.";
+}
+async function stageTask(raw){
+ const title=raw.replace(/^.*?\btareas?\s*(?:de|para|llamada|que)?\s*/i,"").trim();
+ if(!title){pending={kind:"task"};return "¿Qué tarea quieres añadir?";}
+ const home=hid(),stamp=session,user=auth.currentUser?.uid;
+ return confirmDraft("Voy a apuntar la tarea «"+title+"».",async()=>{
+  if(!active(stamp,home,user))throw Error("Sesión modificada");
+  await addDoc(collection(db,"households",home,"tasks"),{title,completed:false,createdAt:serverTimestamp()});
+  return "Perfecto, la tarea ya está apuntada.";
+ });
+}
+async function stageMenu(raw,draft={}){
+ const t=norm(raw),date=parseDate(raw);
+ if(date)draft.date=dateKey(date);
+ if(/\b(cena|cenar)\b/.test(t))draft.type="dinner";
+ else if(/\b(comida|comer)\b/.test(t))draft.type="lunch";
+ if(!draft.name){
+  let name=raw.replace(/^\s*(?:pon(?:me)?|añade(?:me)?|anade(?:me)?|apunta(?:me)?|agrega(?:me)?)\s+/i,"")
+   .replace(/^(?:en\s+)?(?:el\s+)?(?:menú|menu|comida|cena)\s*(?:de|del|para|:)?\s*/i,"")
+   .replace(/\s+(?:para|de|el|este|en|hoy|mañana|manana|lunes|martes|miércoles|miercoles|jueves|viernes|sábado|sabado|domingo)\s*(?:(?:la|el|comer|cenar|comida|cena|menú|menu|hoy|mañana|manana|lunes|martes|miércoles|miercoles|jueves|viernes|sábado|sabado|domingo)\s*)+.*$/i,"").trim();
+  if(name&&!parseDate(name)&&!/^(comida|cena|comer|cenar|menu)$/i.test(name))draft.name=name;
+ }
+ if(!draft.name){pending={kind:"menu",draft};return "¿Qué plato quieres poner en el menú?";}
+ if(!draft.date){pending={kind:"menu",draft};return "¿Para qué día?";}
+ if(!draft.type){pending={kind:"menu",draft};return "¿Para comer o para cenar?";}
+ const home=hid(),user=auth.currentUser?.uid,stamp=session,day=fromKey(draft.date),key=dayKeys[day.getDay()],week=dateKey(weekBounds(day).start);
+ const detail=analyzeMeal(draft.name);
+ return confirmDraft("Voy a poner "+draft.name+" para "+(draft.type==="lunch"?"comer":"cenar")+" el "+displayDay(day)+".",async()=>{
+  if(!active(stamp,home,user))throw Error("Sesión modificada");
+  await setDoc(doc(db,"households",home,"menus",week),{[key]:{[draft.type]:draft.name},recipeDetails:{[key+"_"+draft.type]:{name:draft.name,ingredients:detail.uncertain?[]:detail.ingredients,source:"MiCasa"}}},{merge:true});
+  window.dispatchEvent(new CustomEvent("micasa:menu-updated"));window.micasaRefreshMenu?.();
+  return "He apuntado "+draft.name+" en el menú.";
+ });
+}
+function answerRecipe(raw){
+ const t=norm(raw);
+ let name=raw.replace(/^.*?\b(?:ingredientes(?:\s+(?:para|de))?|recetas?(?:\s+(?:de|para|con))?|cocinar(?:\s+con)?|hacer|preparar|ideas(?:\s+para)?)\s*/i,"").replace(/^(?:un|una|el|la)\s+/i,"").replace(/[?¿!.]+$/g,"").trim();
+ name=name.replace(/^(?:para\s+)?(?:hacer|preparar|cocinar)\s+(?:un |una |el |la )?/i,"");
+ if(!name||/^(para |con )?$/.test(name))name=context.recipe||"";
+ if(!name)return "Dime qué plato quieres preparar o qué ingredientes tienes.";
+ if(/\b(que puedo|ideas|recetas con|cocinar con)\b/.test(t)){const matches=findLocalRecipes(name);return matches.length?"Se me ocurren "+matches.slice(0,6).map(r=>r.name).join(", ")+". ¿Te interesa alguna? Pídeme sus ingredientes.":"No encuentro una idea con esos ingredientes en el catálogo local. Puedes buscar online desde Menú.";}
+ if(norm(name)==="tortilla"){context.recipe="tortilla de patatas";return "¿Te refieres a tortilla de patatas, francesa o de otro tipo? Dime cuál y te digo los ingredientes.";}
+ const detail=analyzeMeal(name);
+ if(!detail.ingredients.length)return "No tengo una receta fiable para "+name+". Puedes buscarla online desde el menú semanal.";
+ context.recipe=name;context.ingredients=detail.ingredients;
+ setButtons([["Añadir ingredientes",()=>runCommand("añade los ingredientes a la lista")],["Buscar recetas",()=>{window.micasaNavigateTo?.("menuScreen");requestAnimationFrame(()=>{$("enterMenuBtn")?.click();$("ingredientInput").value=name;$("openRecipeFinder")?.click();$("searchOnlineRecipesBtn")?.click();});panel.classList.add("hidden");}]]);
+ return "Para "+name+" necesitarías "+detail.ingredients.join(", ")+". "+(detail.uncertain?"Es una propuesta aproximada; revisa la receta y las cantidades.":"Ajusta las cantidades según las raciones.")+" Si quieres, los añado a la compra.";
+}
+async function overview(raw,follow=false){
+ const range=rangeFor(raw,{start:today(),end:today()},follow);
+ const [events,menu,taskSnap]=await Promise.all([answerEvents(raw,false,range),answerMenu(raw,false,range),getDocs(collection(db,"households",hid(),"tasks"))]);
+ return events+" "+menu+" Tenéis "+taskSnap.docs.filter(d=>!d.data().completed).length+" tareas pendientes.";
+}
+async function runCommand(raw){
+ raw=String(raw||"").trim();if(!raw||busy)return;
+ if(!hid()||!auth.currentUser){say("Inicia sesión para que pueda consultar los datos de casa.");return;}
+ const stamp=session,home=hid(),user=auth.currentUser.uid;
+ busy=true;transcript.textContent="«"+raw+"»";transcript.classList.remove("hidden");
+ const t=norm(raw);
+ try{
+  let result,follow=/^(y\b|tambien\b|ese dia|esa semana|el\b|para\b)/.test(t);
+  if(/^(cancelar|cancela|no|dejalo|olvidalo)$/.test(t)){cancelPending();result="De acuerdo, no he guardado nada.";}
+  else if(pending){
+   const draft=pending;pending=null;clearActions();
+   if(draft.kind==="confirm"){
+    if(/^(si|si por favor|confirmar|confirma|vale|de acuerdo|guardalo|adelante|hazlo|anadelos)$/.test(t)&&draft.home===home&&draft.user===user)result=await draft.execute();
+    else {pending=draft;setButtons([["Confirmar",()=>runCommand("sí")],["Cancelar",()=>runCommand("cancelar")]]);result="¿Confirmas la operación pendiente? Di sí o cancelar.";}
+   }
+   else if(draft.kind==="list"){const all=await lists(),list=findList(all,raw);result=list?await stageShop(raw,draft.products,false,list):"No encuentro esa lista. "+all.map(l=>l.name).join(", ")+".";if(!list)pending=draft;}
+   else if(draft.kind==="products")result=await stageShop(raw,parseProducts(raw),false,draft.list);
+   else if(draft.kind==="event")result=stageEvent(raw,draft.draft);
+   else if(draft.kind==="menu")result=await stageMenu(raw,draft.draft);
+   else if(draft.kind==="task")result=await stageTask("tarea "+raw);
+   else if(draft.kind==="person"){result=await answerWork(draft.raw+" "+raw,true,draft.intent);context.last=draft.intent;}
+  }else{
+   clearActions();
+   let intent=intentOf(raw);
+   if(follow&&context.last&&(!intent||intent==="family"))intent=context.last;
+   if(!intent&&context.last&&parseRange(raw)) {intent=context.last;follow=true;}
+   if(!intent&&["work","quota","notes"].includes(context.last)&&matchPerson(await members(),raw)){intent=context.last;follow=true;}
+   if(!intent&&context.last==="recipe"&&findLocalRecipes(raw).length)intent="recipe";
+   if(!intent&&/^(que tiene|que hace|como trabaja)\b/.test(t))intent="work";
+   // Una orden de compra que solo cita el nombre de una lista (también listas personalizadas).
+   if(intent==="shop_add"&&parseDate(raw)&&/\b(a las?|cita|evento)\b/.test(t))intent="event_add";
+   switch(intent){
+    case "work":case "quota":case "notes":result=await answerWork(raw,follow,intent);break;
+    case "events":result=await answerEvents(raw,follow);break;
+    case "menu":result=await answerMenu(raw,follow);break;
+    case "overview":result=await overview(raw,follow);break;
+    case "shop_read":result=await answerShop(raw,follow);break;
+    case "shop_add":result=await stageShop(raw,null,follow);break;
+    case "event_add":result=stageEvent(raw);break;
+    case "task_add":result=await stageTask(raw);break;
+    case "menu_add":result=await stageMenu(raw);break;
+    case "recipe":result=answerRecipe(raw);break;
+    case "tasks":{const snap=await getDocs(collection(db,"households",home,"tasks"));const all=snap.docs.map(d=>d.data());const completed=/\b(hechas|completadas|terminadas)\b/.test(t);const tasks=all.filter(x=>Boolean(x.completed)===completed);result=tasks.length?(completed?"Tareas terminadas: ":"Quedan "+tasks.length+" tareas: ")+tasks.map(x=>x.title).join("; ")+".":completed?"No hay tareas completadas.":"¡Todo al día! No quedan tareas pendientes.";break;}
+    case "family":{const people=await members();result="En casa sois "+people.map(nameOf).join(", ")+". Puedes preguntarme por sus horarios o notas.";break;}
+    default:result="No he entendido del todo la petición. Puedo consultar comidas, compras, eventos, tareas, turnos, notas y cupos, o ayudarte a apuntar cosas. Prueba «¿Qué tenemos mañana?»";
+   }
+   if(intent)context.last=intent;
+  }
+  if(active(stamp,home,user))say(result);
+ }catch(error){console.error("Asistente MiCasa",error);if(active(stamp,home,user))say("No he podido completar la petición. Comprueba la conexión o los permisos e inténtalo otra vez.");}
+ finally{if(stamp===session)busy=false;}
 }
 
-$("voiceAssistantToggle")?.addEventListener("click",()=>panel?.classList.toggle("hidden"));
-$("voiceShoppingBtn")?.addEventListener("click",()=>{if($("voiceCommandMode"))$("voiceCommandMode").value="auto";panel?.classList.remove("hidden");$("voiceCommandText")?.focus();});
-$("voiceAssistantClose")?.addEventListener("click",()=>panel?.classList.add("hidden"));
-$("voiceTextSubmit")?.addEventListener("click",()=>{const input=$("voiceCommandText");if(input?.value.trim()){runCommand(input.value);input.value="";}});
-$("voiceCommandText")?.addEventListener("keydown",e=>{if(e.key==="Enter")$("voiceTextSubmit")?.click();});
+$("voiceAssistantToggle")?.addEventListener("click",()=>panel.classList.toggle("hidden"));
+$("voiceShoppingBtn")?.addEventListener("click",()=>{panel.classList.remove("hidden");$("voiceCommandText")?.focus();});
+$("voiceAssistantClose")?.addEventListener("click",()=>{panel.classList.add("hidden");window.speechSynthesis?.cancel();});
+$("voiceTextSubmit")?.addEventListener("click",()=>{const input=$("voiceCommandText");if(!busy&&input.value.trim()){const value=input.value;input.value="";runCommand(value);}});
+$("voiceCommandText")?.addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();$("voiceTextSubmit").click();}});
 $("voiceStartBtn")?.addEventListener("click",()=>{
-  if(!recognitionApi){say("El reconocimiento de voz no está disponible en este navegador. Puedes escribir tu petición.");return;}
-  if(!recognition){
-    recognition=new recognitionApi();recognition.lang="es-ES";recognition.interimResults=false;recognition.maxAlternatives=3;
-    recognition.onresult=e=>{
-      const alternatives=Array.from(e.results[0]||[]).map(x=>x.transcript);
-      const best=alternatives.sort((a,b)=>intentOf(norm(b))?1:0)[0]||alternatives[0];
-      runCommand(best);
-    };
-    recognition.onerror=e=>say(e.error==="not-allowed"?"No tengo permiso para usar el micrófono. Actívalo en el navegador.":"No he podido entenderte. Prueba otra vez o escribe tu petición.");
-    recognition.onend=()=>{$("voiceStartBtn").disabled=false;$("voiceStartBtn").textContent="🎙️ Hablar";};
-  }
-  try{$("voiceStartBtn").disabled=true;$("voiceStartBtn").textContent="Escuchando…";if(status)status.textContent="Te escucho. Puedes preguntarme por cualquier cosa de casa.";recognition.start();}
-  catch(e){$("voiceStartBtn").disabled=false;$("voiceStartBtn").textContent="🎙️ Hablar";say("El micrófono ya está activo. Espera un momento e inténtalo de nuevo.");}
+ if(!SpeechRecognition){say("Este navegador no permite dictar por voz. Puedes escribir la misma petición.");return;}
+ if(busy)return;
+ window.speechSynthesis?.cancel();
+ if(!recognition){
+  recognition=new SpeechRecognition();recognition.lang="es-ES";recognition.interimResults=false;recognition.maxAlternatives=3;
+  recognition.onresult=e=>{const alternatives=Array.from(e.results[0]||[]);const best=pending?alternatives[0]:alternatives.find(a=>intentOf(a.transcript))||alternatives[0];if(best)runCommand(best.transcript);};
+  recognition.onerror=e=>say(e.error==="not-allowed"?"No tengo permiso para usar el micrófono. Actívalo en el navegador.":"No te he entendido. ¿Puedes repetirlo?");
+  recognition.onend=()=>{$("voiceStartBtn").disabled=false;$("voiceStartBtn").textContent="🎙 Hablar";};
+ }
+ try{$("voiceStartBtn").disabled=true;$("voiceStartBtn").textContent="Escuchando…";status.textContent="Te escucho.";recognition.start();}
+ catch(error){$("voiceStartBtn").disabled=false;$("voiceStartBtn").textContent="🎙 Hablar";say("Espera un momento antes de volver a hablar.");}
 });
-window.addEventListener("micasa:household-ready",()=>{
-  $("voiceAssistant")?.classList.remove("hidden");
-  if(status)status.textContent="Asistente listo. Puedo cruzar compras, eventos, turnos y menús. Recuerdo el contexto de la conversación.";
-});
-onAuthStateChanged(auth,user=>{if(!user)$("voiceAssistant")?.classList.add("hidden");});
+function reset(){++session;context={};pending=null;busy=false;clearActions();transcript.textContent="";transcript.classList.add("hidden");window.speechSynthesis?.cancel();try{recognition?.abort();}catch(_){}panel.classList.add("hidden");}
+window.addEventListener("micasa:household-ready",()=>{reset();$("voiceAssistant").classList.remove("hidden");status.textContent="Estoy listo. ¿Qué necesitas saber o apuntar en casa?";});
+window.addEventListener("micasa:household-cleared",()=>{reset();$("voiceAssistant").classList.add("hidden");});
+onAuthStateChanged(auth,user=>{if(!user){reset();$("voiceAssistant").classList.add("hidden");}});
 
 
 
