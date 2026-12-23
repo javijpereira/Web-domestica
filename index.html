@@ -18,6 +18,7 @@
 <link rel="stylesheet" href="css/modern-ui.css">
 <link rel="stylesheet" href="css/calendars-mobile.css?v=2.6">
 <link rel="stylesheet" href="css/micasa-27.css?v=2.7">
+<link rel="stylesheet" href="css/micasa-28.css?v=2.8">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
@@ -137,12 +138,15 @@
       </div>
       <ul id="homeWeekEvents" class="dashboard-events-carousel" aria-label="Eventos restantes de esta semana" aria-busy="true"><li class="dashboard-event-loading" role="status"><span class="event-loading-line"></span><span class="event-loading-line short"></span><span class="event-loading-caption">Cargando eventos…</span></li></ul>
     </section>
-    <div class="dashboard-card modern-card card-tasks" data-dashboard-section="tasks" data-dashboard-label="Tareas pendientes"><h3>📝 Tareas pendientes</h3><ul id="homeTasks"></ul></div>
+    <section class="dashboard-card modern-card dashboard-event-section card-tasks" data-dashboard-section="tasks" data-dashboard-label="Tareas pendientes">
+      <div class="dashboard-events-heading"><h3>📝 Tareas pendientes</h3><div class="dashboard-carousel-controls hidden" data-carousel-controls="homeTasks"><span class="carousel-position"></span><button type="button" data-carousel-step="-1" aria-label="Tarea anterior">‹</button><button type="button" data-carousel-step="1" aria-label="Siguiente tarea">›</button></div></div>
+      <ul id="homeTasks" class="dashboard-events-carousel" aria-label="Tareas pendientes" aria-busy="true"><li class="dashboard-event-loading">Cargando tareas…</li></ul>
+    </section>
     <div class="dashboard-card modern-card card-work-notes" data-dashboard-section="workNotes" data-dashboard-label="Notas"><h3>🗒️ Notas</h3><ul id="homeWorkNotes"><li class="hub-empty">No hay notas laborales próximas.</li></ul></div>
-    <article class="hub-card hub-meals" data-dashboard-section="meals" data-dashboard-label="Comida de hoy"><div class="hub-card-title"><span class="hub-icon">🍽️</span><div><h3>En la mesa hoy</h3><p>Comida y cena</p></div></div><div id="todayMeals" class="hub-meal-list"><p class="hub-empty">Cargando menú…</p></div><button class="hub-link" data-open-screen="menuScreen">Ver menú semanal <span>→</span></button></article>
-    <article class="hub-card hub-work" data-dashboard-section="work" data-dashboard-label="Calendario laboral familiar"><div class="hub-card-title"><span class="hub-icon">🗓️</span><div><h3>Jornada familiar</h3><p>Turnos de hoy por persona</p></div></div><div id="todayFamilyWork" class="hub-work-list"><p class="hub-empty">Cargando turnos…</p></div><button class="hub-link" data-open-screen="workCalendarScreen">Ver calendario laboral <span>→</span></button></article>
-    <article class="hub-card hub-family" data-dashboard-section="family" data-dashboard-label="Nuestra familia"><div class="hub-card-title"><span class="hub-icon">👨‍👩‍👧‍👦</span><div><h3>Nuestra familia</h3><p>Perfiles y miembros</p></div></div><div id="dashboardFamilyProfiles" class="hub-family-list"></div><button class="hub-link" data-open-screen="familyScreen">Ver perfiles familiares <span>→</span></button></article>
-    <article class="hub-card hub-shopping" data-dashboard-section="shopping" data-dashboard-label="Compra pendiente"><div class="hub-card-title"><span class="hub-icon">🛒</span><div><h3>Compra pendiente</h3><p>Lo que falta en casa</p></div></div><div id="dashboardShoppingSummary" class="hub-shopping-summary"><strong>—</strong><span>productos pendientes</span></div><button class="hub-link" data-open-screen="compraScreen">Abrir la compra <span>→</span></button></article>
+    <article class="hub-card hub-meals" data-dashboard-section="meals" data-dashboard-label="Comida de hoy"><div class="hub-card-title"><span class="hub-icon">🍽️</span><div><h3>En la mesa hoy</h3><p>Comida y cena</p></div></div><div id="todayMeals" class="hub-meal-list"><p class="hub-empty">Cargando menú…</p></div><button class="hub-link" data-open-screen="menuScreen"><i class="material-icons" aria-hidden="true">restaurant_menu</i><span>Ver menú semanal</span></button></article>
+    <article class="hub-card hub-work" data-dashboard-section="work" data-dashboard-label="Calendario laboral familiar"><div class="hub-card-title"><span class="hub-icon">🗓️</span><div><h3>Jornada familiar</h3><p>Turnos de hoy por persona</p></div></div><div id="todayFamilyWork" class="hub-work-list"><p class="hub-empty">Cargando turnos…</p></div><button class="hub-link" data-open-screen="workCalendarScreen"><i class="material-icons" aria-hidden="true">calendar_month</i><span>Ver calendario laboral</span></button></article>
+    <article class="hub-card hub-family" data-dashboard-section="family" data-dashboard-label="Nuestra familia"><div class="hub-card-title"><span class="hub-icon">👨‍👩‍👧‍👦</span><div><h3>Nuestra familia</h3><p>Perfiles y miembros</p></div></div><div id="dashboardFamilyProfiles" class="hub-family-list"></div><button class="hub-link" data-open-screen="familyScreen"><i class="material-icons" aria-hidden="true">groups</i><span>Ver perfiles familiares</span></button></article>
+    <article class="hub-card hub-shopping" data-dashboard-section="shopping" data-dashboard-label="Compra pendiente"><div class="hub-card-title"><span class="hub-icon">🛒</span><div><h3>Compra pendiente</h3><p>Lo que falta en casa</p></div></div><div id="dashboardShoppingSummary" class="hub-shopping-summary"><strong>—</strong><span>productos pendientes</span></div><button class="hub-link" data-open-screen="compraScreen"><i class="material-icons" aria-hidden="true">shopping_basket</i><span>Abrir la compra</span></button></article>
   </div>
 </section>
   </main>
@@ -657,28 +661,28 @@
 <!-- MODAL BUSCADOR DE RECETAS -->
 <!-- ====================================================== -->
 
-<div id="recipeModal" class="modal hidden">
+<div id="recipeModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="recipeSearchTitle">
 
 <div class="modal-content">
 
 <button id="closeRecipeModal" class="close-btn">✖</button>
 
-<h2>🥕 Buscar recetas</h2>
+<h2 id="recipeSearchTitle">Buscar recetas</h2>
 
 <input
 id="ingredientInput"
-placeholder="Ej: huevo, pasta, tomate"
+placeholder="Ej: pollo, patatas o tortilla" autocomplete="off"
 />
 
 <div class="recipe-buttons">
 
-<button id="searchRecipesBtn">Buscar recetas</button>
-<button id="searchOnlineRecipesBtn">🔎 Buscar recetas online</button>
-<button id="searchSpoonacularBtn">🍽 Buscar recetas avanzadas</button>
+<button id="searchRecipesBtn" type="button">Recetas de MiCasa</button>
+<button id="searchOnlineRecipesBtn" type="button">Buscar online</button>
+<button id="searchSpoonacularBtn" type="button">Búsqueda avanzada</button>
 
 </div>
 
-<div id="recipeResults"></div>
+<div id="recipeResults" aria-live="polite"></div>
 
 </div>
 
@@ -703,11 +707,24 @@ placeholder="Ej: huevo, pasta, tomate"
 
   </div>
 </div>
+<!-- Revisión de ingredientes antes de guardar en compras -->
+<div id="menuIngredientsModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="menuIngredientsTitle">
+  <div class="modal-card">
+    <div class="compact-dialog-heading"><h3 id="menuIngredientsTitle">Revisar ingredientes</h3><button type="button" id="closeMenuIngredients" class="dialog-close" aria-label="Cerrar">×</button></div>
+    <p id="ingredientReviewSummary" class="recipe-ingredient-preview"></p>
+    <button id="lookupMissingIngredients" type="button" class="secondary hidden">Buscar fichas de los platos online</button>
+    <div id="ingredientReviewList" class="ingredient-review-list"></div>
+    <label for="extraMenuIngredients">Añadir ingredientes que falten</label>
+    <textarea id="extraMenuIngredients" rows="2" placeholder="Ej: pan, yogur, perejil"></textarea>
+    <p id="ingredientReviewStatus" role="status"></p>
+    <div class="modal-actions"><button type="button" id="confirmMenuIngredients">Añadir a mi lista</button></div>
+  </div>
+</div>
 <!--MODAL ELEGIR TIPO Y DIA DE COMIDA -->
 <div id="recipePickerModal" class="modal hidden">
   <div class="modal-card">
     <h3>Asignar receta</h3>
-    <p id="selectedRecipeName"></p>
+    <p id="selectedRecipeName"></p><p id="selectedRecipeIngredients" class="recipe-ingredient-preview"></p>
 
     <label>Día:</label>
     <select id="pickerDay">
@@ -934,28 +951,10 @@ placeholder="Ej: huevo, pasta, tomate"
 </div>
 
 <!-- MODAL LISTA COMPLETADA -->
-<div id="completedModal" class="modal hidden">
-  <div class="modal-card" style="text-align:center; padding:30px;">
-    
-    <div style="font-size:60px; color:#4CAF50; margin-bottom:10px;">
-      ✔
-    </div>
-
-    <h3 style="margin-bottom:20px;">¡Lista completada!</h3>
-
-    <button id="closeCompletedModal" style="
-      background:#4CAF50;
-      color:white;
-      border:none;
-      padding:10px 20px;
-      border-radius:8px;
-      font-size:16px;
-      cursor:pointer;
-    ">
-      Cerrar
-    </button>
-
-  </div>
+<div id="completedModal" class="completion-toast hidden" role="status" aria-live="polite">
+  <span class="completion-check" aria-hidden="true">✓</span>
+  <span>¡Lista completada!</span>
+  <button id="closeCompletedModal" type="button" aria-label="Cerrar aviso">×</button>
 </div>
 
 
@@ -973,12 +972,11 @@ placeholder="Ej: huevo, pasta, tomate"
   <button id="voiceAssistantToggle" class="voice-assistant-toggle" type="button" aria-label="Abrir asistente de voz"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3.2 3.2 0 0 0-3.2 3.2v5.6a3.2 3.2 0 0 0 6.4 0V6.2A3.2 3.2 0 0 0 12 3Zm-6 8.5a1 1 0 0 1 1 1 5 5 0 0 0 10 0 1 1 0 1 1 2 0 7 7 0 0 1-6 6.93V22h-2v-2.57A7 7 0 0 1 5 12.5a1 1 0 0 1 1-1Z" fill="currentColor"/></svg></button>
   <section id="voiceAssistantPanel" class="voice-assistant-panel hidden">
     <div class="voice-panel-heading"><div><strong>Asistente de Mi Casa</strong><small>Habla con tu hogar</small></div><button id="voiceAssistantClose" type="button" aria-label="Cerrar">×</button></div>
-    <label for="voiceCommandMode">¿Qué quieres hacer?</label>
-    <select id="voiceCommandMode"><option value="auto">Detectar automáticamente</option><option value="shopping">Lista de la compra</option><option value="calendar">Calendario de eventos y laboral</option></select>
+    
     <input id="voiceCommandText" type="text" placeholder="O escribe tu petición…" autocomplete="off">
     <button id="voiceTextSubmit" type="button" class="voice-text-submit">Enviar petición</button>
     <button id="voiceStartBtn" type="button" class="voice-start-btn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3.2 3.2 0 0 0-3.2 3.2v5.6a3.2 3.2 0 0 0 6.4 0V6.2A3.2 3.2 0 0 0 12 3Zm-6 8.5a1 1 0 0 1 1 1 5 5 0 0 0 10 0 1 1 0 1 1 2 0 7 7 0 0 1-6 6.93V22h-2v-2.57A7 7 0 0 1 5 12.5a1 1 0 0 1 1-1Z" fill="currentColor"/></svg> Hablar</button>
-    <p id="voiceAssistantStatus" role="status">Prueba: «¿Sara trabaja el 1 de abril?» o «¿Tenemos eventos esta semana?»</p>
+    <p id="voiceAssistantStatus" role="status">Prueba: «¿Qué comemos mañana?» o «Añade leche y huevos a Mercadona».</p>
     <div id="voiceAssistantTranscript" class="voice-transcript hidden"></div>
     <div id="voiceAssistantActions" class="voice-assistant-actions hidden"></div>
   </section>
@@ -998,12 +996,12 @@ if ("serviceWorker" in navigator) {
 
 <script type="module" src="./firebase.js"></script>
 
-<script type="module" src="./js/auth.js?v=2.7"></script>
-<script type="module" src="./js/work-calendar.js?v=2.7"></script>
-<script type="module" src="./js/menu.js"></script>
-<script type="module" src="./js/family-dashboard.js?v=2.7"></script>
-<script type="module" src="./js/voice-assistant.js?v=2.7"></script>
-<script type="module" src="./js/settings.js?v=2.7"></script>
+<script type="module" src="./js/auth.js?v=2.8"></script>
+<script type="module" src="./js/work-calendar.js?v=2.8"></script>
+<script type="module" src="./js/menu.js?v=2.8"></script>
+<script type="module" src="./js/family-dashboard.js?v=2.8"></script>
+<script type="module" src="./js/voice-assistant.js?v=2.8"></script>
+<script type="module" src="./js/settings.js?v=2.8"></script>
 
 
 </body>
