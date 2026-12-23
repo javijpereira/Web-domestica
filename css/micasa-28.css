@@ -1,0 +1,80 @@
+/* MiCasa 2.8 — accesos, carruseles, calendarios y diálogos compactos */
+.hub-link {
+  display:flex;align-items:center;justify-content:center;gap:8px;
+  margin-top:13px;padding:10px 12px;min-height:44px;
+  font-size:.86rem;font-weight:750;line-height:1.2;
+  color:var(--mc-ink);background:var(--mc-canvas);border:1px solid var(--mc-line);
+  border-radius:14px;box-shadow:none;text-align:center;
+}
+.hub-link .material-icons {font-size:20px;color:var(--mc-blue,#1764e8);}
+.hub-link span {font-size:inherit;}
+.hub-link:hover,.hub-link:focus-visible {border-color:var(--mc-blue,#1764e8);}
+.hub-card {display:flex;flex-direction:column;min-width:0;}
+.hub-card .hub-link {margin-top:14px;}
+.work-member-cards {grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;}
+.work-member-card {
+  align-items:center;justify-content:center;text-align:center;gap:9px;
+  min-height:158px;padding:16px 10px 12px;border-radius:20px;
+  border:1px solid var(--mc-line);background:var(--mc-surface);color:var(--mc-ink);
+}
+.work-member-avatar {width:53px;height:53px;border-radius:50%;font-size:28px;background:color-mix(in srgb,var(--mc-blue,#1764e8) 12%,var(--mc-surface));}
+.work-member-card:nth-child(3n+2) .work-member-avatar{background:#e8c5a35c;}
+.work-member-card:nth-child(3n) .work-member-avatar{background:#95cbbf5c;}
+.work-member-card-name {max-width:100%;overflow-wrap:anywhere;line-height:1.25;}
+.work-member-card-caption {display:flex;align-items:center;justify-content:center;gap:4px;padding:7px 8px;border-radius:10px;background:var(--mc-canvas);color:var(--mc-ink);font-size:.72rem;font-weight:700;width:100%;}
+.work-member-card-caption .material-icons {font-size:15px;color:var(--mc-blue,#1764e8);}
+#workCalendar .fc-day-other .fc-daygrid-day-frame,#workCalendar .fc-day-disabled .fc-daygrid-day-frame {visibility:hidden!important;pointer-events:none!important;}
+#workCalendar .fc-day-other,#workCalendar .fc-day-disabled {pointer-events:none!important;}
+#homeTasks.dashboard-events-carousel {list-style:none;}
+#homeTasks .task-slide {--event-color:#b78343;min-height:92px;}
+#homeTasks .dashboard-event-open {min-height:92px;justify-content:center;gap:8px;}
+#homeTasks .task-state {display:flex;align-items:center;gap:6px;color:var(--mc-muted);font-size:.75rem;}
+#homeTasks .task-state::before {content:"";width:13px;height:13px;border:1.5px solid #b78343;border-radius:4px;}
+@media(max-width:680px) {
+  html:has(#app:not(.hidden) #homeScreen:not(.hidden)),body:has(#app:not(.hidden) #homeScreen:not(.hidden)),#homeScreen,#homeScreen * {scrollbar-width:none!important;}
+  html:has(#app:not(.hidden) #homeScreen:not(.hidden))::-webkit-scrollbar,body:has(#app:not(.hidden) #homeScreen:not(.hidden))::-webkit-scrollbar,#homeScreen::-webkit-scrollbar,#homeScreen *::-webkit-scrollbar {display:none!important;width:0!important;height:0!important;}
+  .work-member-cards {grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}
+}
+.completion-toast:not(.hidden) {
+ position:fixed;z-index:1000010;left:50%;top:calc(var(--micasa-visual-top,0px) + var(--micasa-visual-height,100dvh)/2);
+ transform:translate(-50%,-50%);display:flex;align-items:center;gap:10px;
+ background:var(--mc-surface);color:var(--mc-ink);border:1px solid var(--mc-line);
+ padding:12px 13px;border-radius:15px;box-shadow:0 10px 34px #162c4730;
+ font-size:.9rem;font-weight:750;white-space:nowrap;max-width:calc(100vw - 26px);
+}
+.completion-check {display:grid;place-items:center;width:27px;height:27px;border-radius:50%;color:#137644;background:#d9f4e3;font-size:1rem;}
+.completion-toast button {background:transparent!important;color:var(--mc-muted)!important;box-shadow:none!important;border:0;margin:0;padding:4px;min-width:30px;min-height:34px;font-size:1.2rem;}
+:is(#recipeModal,#recipePickerModal,#menuIngredientsModal).modal:not(.hidden) {
+ position:fixed!important;inset:auto 0 auto!important;top:var(--micasa-visual-top,0px)!important;
+ width:100%!important;height:var(--micasa-visual-height,100dvh)!important;display:flex!important;
+ align-items:center!important;justify-content:center!important;z-index:1000003!important;
+ padding:max(10px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left))!important;
+ overflow:hidden!important;
+}
+#recipePickerModal.modal:not(.hidden) {z-index:1000004!important;}
+:is(#recipeModal,#recipePickerModal,#menuIngredientsModal) :is(.modal-card,.modal-content) {
+ position:relative;width:min(100%,480px)!important;max-height:calc(var(--micasa-visual-height,100dvh) - max(10px,env(safe-area-inset-top)) - max(10px,env(safe-area-inset-bottom)))!important;
+ min-height:0;margin:0!important;padding:17px!important;border-radius:20px!important;
+ overflow:auto!important;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
+ background:var(--mc-surface)!important;color:var(--mc-ink)!important;
+}
+#recipeModal h2 {font-size:1.2rem;margin:0 44px 12px 0;}
+#recipeModal #closeRecipeModal {position:absolute;top:12px;right:12px;margin:0;min-height:36px;width:36px;padding:0;background:var(--mc-canvas);color:var(--mc-ink);box-shadow:none;}
+#recipeModal input,#menuIngredientsModal textarea {font-size:16px;width:100%;max-width:100%;margin:0;}
+.recipe-buttons {display:grid;grid-template-columns:1fr 1fr;gap:7px;margin:10px 0;}
+.recipe-buttons button {font-size:.79rem;min-height:40px;margin:0;padding:8px;}
+#searchSpoonacularBtn {grid-column:1/-1;background:var(--mc-canvas);color:var(--mc-ink);border:1px solid var(--mc-line);box-shadow:none;}
+#recipeResults {display:grid;gap:8px;}
+.recipe-result {display:flex;flex-direction:column;align-items:stretch;gap:5px;width:100%;margin:0!important;text-align:left;white-space:normal;background:var(--mc-canvas)!important;color:var(--mc-ink)!important;border:1px solid var(--mc-line);border-radius:12px;padding:12px!important;box-shadow:none!important;}
+.recipe-result small,.recipe-result .ingredients,.recipe-ingredient-preview {font-size:.82rem;color:var(--mc-muted);line-height:1.45;overflow-wrap:anywhere;}
+.recipe-web-link {display:block;text-align:center;font-size:.85rem;color:var(--mc-blue,#1764e8);padding:10px;}
+.ingredient-review-list {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin:12px 0;}
+.ingredient-review-list label {display:flex;align-items:flex-start;gap:7px;padding:9px;border-radius:10px;border:1px solid var(--mc-line);background:var(--mc-canvas);overflow-wrap:anywhere;font-size:.85rem;line-height:1.3;}
+.ingredient-review-list input {flex:0 0 17px;width:17px;height:17px;margin:0;accent-color:var(--mc-blue,#1764e8);}
+#menuIngredientsModal .modal-actions {position:static!important;padding:0!important;}
+#ingredientReviewStatus {font-size:.82rem;color:var(--mc-muted);}
+#voiceAssistantPanel {max-height:calc(var(--micasa-visual-height,100dvh) - 85px);overflow-y:auto;overscroll-behavior:contain;}
+#voiceAssistantActions {display:flex;gap:8px;flex-wrap:wrap;}
+#voiceAssistantActions button {min-height:40px;}
+#lookupMissingIngredients {display:block;width:100%;margin:7px 0;background:var(--mc-canvas);color:var(--mc-ink);box-shadow:none;border:1px solid var(--mc-line);font-size:.82rem;}
+#lookupMissingIngredients.hidden {display:none!important;}
