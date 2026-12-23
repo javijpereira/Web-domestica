@@ -110,6 +110,10 @@ function initWorkCalendar(){
     dayHeaderFormat: { weekday: "short" },
     selectable: true,
     selectMirror: true,
+    selectAllow(info) {
+      const view=window.workCalendar?.view;
+      return !!view && info.start >= view.currentStart && info.end <= view.currentEnd;
+    },
     editable: false,
     select(info) {
       if (!window.selectedWorkMember || daysState !== "ready") return;
@@ -117,7 +121,7 @@ function initWorkCalendar(){
       const end = new Date(info.endStr.slice(0,10) + "T00:00:00");
       const days = [];
       while (start < end) {
-        days.push(localDateKey(start));
+        if (start >= info.view.currentStart && start < info.view.currentEnd) days.push(localDateKey(start));
         start.setDate(start.getDate() + 1);
       }
       if (!days.length) return;
