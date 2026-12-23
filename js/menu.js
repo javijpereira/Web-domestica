@@ -1,7 +1,8 @@
 console.log("Menu semanal iniciado");
 
+import { recipes, normalize, ingredientKey, uniqueIngredients, analyzeMeal, findLocalRecipes, searchMealDB, mealDetails, fetchJSON, translateQuery, translateIngredient, lookupExactMeal } from "./recipe-engine.js?v=2.8";
 import { db, auth } from "../firebase.js";
-import { doc, setDoc, getDoc, collection, addDoc, getDocs, query, where, serverTimestamp }
+import { doc, setDoc, getDoc, collection, addDoc, getDocs, query, where, serverTimestamp, writeBatch }
 from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 
 // Comprueba que la cuenta autenticada pertenece realmente al hogar activo.
@@ -19,6 +20,8 @@ async function isCurrentUserHouseholdMember(householdId) {
 // VARIABLES MODAL
 // ======================================================
 
+let mealDetailsBySlot = {};
+let menuReady = false;
 let currentMealDay = null;
 let currentMealType = null;
 
@@ -88,6 +91,7 @@ document.getElementById("closeMealModal").onclick = () => {
 
 document.getElementById("saveMealBtn").onclick = async () => {
 
+  if (!menuReady) return;
   const mealText = mealInput.value;
 
   const mealDiv = document.querySelector(
@@ -209,13 +213,13 @@ updateWeekHeader();
 async function saveMenuToFirebase(){
 
   const householdId = window.currentHouseholdId;
-  if (!householdId || !(await isCurrentUserHouseholdMember(householdId))) {
+  const weekId = getWeekId();
+  if (!menuReady || !householdId || !(await isCurrentUserHouseholdMember(householdId)) || householdId!==window.currentHouseholdId || weekId!==getWeekId()) {
     throw new Error("La cuenta actual no pertenece al hogar activo.");
   }
 
-  const weekId = getWeekId();
-
   const data = {};
+  const recipeDetails = {};
 
   days.forEach(day => {
 
@@ -227,16 +231,17 @@ async function saveMenuToFirebase(){
       `.editable-meal[data-day="${day}"][data-type="dinner"] span`
     )?.textContent || "";
 
-    data[day] = {
-      lunch,
-      dinner
-    };
+    data[day] = { lunch, dinner };
+    for (const [type,value] of [["lunch",lunch],["dinner",dinner]]) {
+      const key=day+"_"+type, record=mealDetailsBySlot[key];
+      if(record && normalize(record.name)===normalize(value)) recipeDetails[key]=record;
+    }
 
   });
 
   await setDoc(
     doc(db, "households", householdId, "menus", weekId),
-    data
+    {...data, recipeDetails}
   );
   window.dispatchEvent(new CustomEvent("micasa:menu-updated"));
 
@@ -252,15 +257,16 @@ let menuLoadSequence = 0;
 async function loadMenuFromFirebase(householdId = window.currentHouseholdId){
 
   // No consultar ni limpiar nada hasta que la autenticación haya identificado el hogar.
+  const requestSequence=++menuLoadSequence, weekId=getWeekId();
+  menuReady = false;
+  mealDetailsBySlot = {};
   if (!householdId || !(await isCurrentUserHouseholdMember(householdId))) {
-    clearMenu();
+    if(requestSequence===menuLoadSequence)clearMenu();
     console.warn("No se carga el menú: el usuario no pertenece al hogar.");
     return;
   }
 
-  const requestSequence = ++menuLoadSequence;
-  const weekId = getWeekId();
-
+  if(requestSequence!==menuLoadSequence||householdId!==window.currentHouseholdId||weekId!==getWeekId())return;
   clearMenu();
 
   // Cada hogar tiene su propio documento semanal; no se leen los antiguos
@@ -271,9 +277,11 @@ async function loadMenuFromFirebase(householdId = window.currentHouseholdId){
   // Ignorar respuestas antiguas si se ha cambiado de hogar o de semana durante la carga.
   if (requestSequence !== menuLoadSequence || householdId !== window.currentHouseholdId || weekId !== getWeekId()) return;
 
+  menuReady = true;
   if(!snap.exists()) { refreshMealIcons(); return; }
 
   const data = snap.data();
+  mealDetailsBySlot = data.recipeDetails || {};
 
   // 👇 Recorremos SIEMPRE los 7 días
   days.forEach(day => {
@@ -338,6 +346,7 @@ document.getElementById("menuSaludable").addEventListener("click", () => {
 
 window.generateMenu = function(type){
 
+  if (!menuReady) return;
   const menu = weeklyMenus[type];
   if(!menu) return;
 
@@ -393,6 +402,7 @@ const recipePool = [
 ];
 
 function generateRandomMenu(){
+if (!menuReady) return;
 
 recipePool.sort(() => Math.random() - 0.5);
 
@@ -425,290 +435,7 @@ document.getElementById("randomMenuBtn")
 // QUE PUEDO COCINAR CON LO QUE TENGO
 // ======================================================
 
-const recipes = [
-{name:"Tortilla de patatas", type:"cena", ingredients:["huevo","patata","cebolla"]},
-{name:"Huevos rotos con jamón", type:"cena", ingredients:["huevo","patata","jamón"]},
-{name:"Revuelto de champiñones", type:"cena", ingredients:["huevo","champiñón","aceite"]},
-{name:"Tortilla francesa", type:"cena", ingredients:["huevo","aceite"]},
-{name:"Ensalada mixta", type:"cena", ingredients:["lechuga","tomate","cebolla","atún"]},
-{name:"Ensalada César", type:"cena", ingredients:["lechuga","pollo","queso"]},
-{name:"Ensalada de pasta", type:"cena", ingredients:["pasta","atún","maíz"]},
-{name:"Ensalada de arroz", type:"cena", ingredients:["arroz","atún","tomate"]},
-{name:"Arroz blanco", type:"comida", ingredients:["arroz","agua","sal"]},
-{name:"Arroz con pollo", type:"comida", ingredients:["arroz","pollo","pimiento","cebolla"]},
-{name:"Paella valenciana", type:"comida", ingredients:["arroz","pollo","conejo","judías"]},
-{name:"Paella de marisco", type:"comida", ingredients:["arroz","marisco","pimiento","azafrán"]},
-{name:"Fideuá de marisco", type:"comida", ingredients:["fideos","marisco","caldo"]},
-{name:"Lentejas estofadas", type:"comida", ingredients:["lentejas","chorizo","zanahoria","patata"]},
-{name:"Garbanzos con espinacas", type:"comida", ingredients:["garbanzos","espinaca","ajo"]},
-{name:"Cocido madrileño", type:"comida", ingredients:["garbanzos","carne","chorizo","verduras"]},
-{name:"Potaje de vigilia", type:"comida", ingredients:["garbanzos","bacalao","espinaca"]},
-{name:"Sopa de verduras", type:"cena", ingredients:["zanahoria","puerro","patata","apio"]},
-{name:"Sopa de pollo", type:"cena", ingredients:["pollo","fideos","zanahoria"]},
-{name:"Crema de calabacín", type:"cena", ingredients:["calabacín","cebolla","nata"]},
-{name:"Crema de calabaza", type:"cena", ingredients:["calabaza","zanahoria","patata"]},
-{name:"Crema de champiñones", type:"cena", ingredients:["champiñón","cebolla","nata"]},
-{name:"Crema de zanahoria", type:"cena", ingredients:["zanahoria","patata","nata"]},
-{name:"Gazpacho andaluz", type:"cena", ingredients:["tomate","pepino","pimiento","aceite"]},
-{name:"Salmorejo cordobés", type:"cena", ingredients:["tomate","pan","ajo","aceite"]},
-{name:"Salpicón de marisco", type:"cena", ingredients:["marisco","cebolla","pimiento"]},
-{name:"Merluza a la plancha", type:"cena", ingredients:["merluza","aceite","sal"]},
-{name:"Filetes de merluza rebozados", type:"cena", ingredients:["merluza","huevo","pan rallado"]},
-{name:"Salmón al horno", type:"comida", ingredients:["salmón","limón","aceite"]},
-{name:"Bacalao al pil‑pil", type:"cena", ingredients:["bacalao","aceite","ajo"]},
-{name:"Bacalao a la vizcaína", type:"comida", ingredients:["bacalao","tomate","pimiento"]},
-{name:"Pulpo a la gallega", type:"cena", ingredients:["pulpo","patata","pimentón"]},
-{name:"Calamares a la romana", type:"cena", ingredients:["calamar","huevo","harina"]},
-{name:"Mejillones al vapor", type:"cena", ingredients:["mejillones","vino blanco","ajo"]},
-{name:"Chorizo a la sidra", type:"cena", ingredients:["chorizo","sidra"]},
-{name:"Croquetas de jamón", type:"cena", ingredients:["jamón","harina","huevo"]},
-{name:"Croquetas de pollo", type:"cena", ingredients:["pollo","harina","huevo"]},
-{name:"Croquetas de espinacas", type:"cena", ingredients:["espinaca","harina","huevo"]},
-{name:"Empanada gallega", type:"comida", ingredients:["masa","atún","huevo"]},
-{name:"Bocadillo mixto", type:"cena", ingredients:["pan","jamón","queso"]},
-{name:"Tosta de aguacate", type:"cena", ingredients:["pan","aguacate"]},
-{name:"Tosta de jamón", type:"cena", ingredients:["pan","jamón"]},
-{name:"Tosta de queso", type:"cena", ingredients:["pan","queso"]},
-{name:"Sandwich vegetal", type:"cena", ingredients:["pan","lechuga","tomate"]},
-{name:"Sandwich de pollo", type:"cena", ingredients:["pan","pollo","lechuga"]},
-{name:"Sándwich mixto", type:"cena", ingredients:["pan","jamón","queso"]},
-{name:"Pizza margarita", type:"comida", ingredients:["masa","tomate","queso"]},
-{name:"Pizza pepperoni", type:"comida", ingredients:["masa","tomate","queso","pepperoni"]},
-{name:"Pizza hawaiana", type:"comida", ingredients:["masa","tomate","queso","piña"]},
-{name:"Pizza cuatro quesos", type:"comida", ingredients:["masa","queso","oregano"]},
-{name:"Espaguetis boloñesa", type:"comida", ingredients:["pasta","carne","tomate"]},
-{name:"Espaguetis carbonara", type:"comida", ingredients:["pasta","huevo","queso"]},
-{name:"Pasta con tomate", type:"comida", ingredients:["pasta","tomate"]},
-{name:"Pasta pesto", type:"comida", ingredients:["pasta","pesto","queso"]},
-{name:"Macarrones con queso", type:"comida", ingredients:["pasta","queso"]},
-{name:"Macarrones boloñesa", type:"comida", ingredients:["pasta","carne","tomate"]},
-{name:"Lasaña de carne", type:"comida", ingredients:["pasta","carne","queso"]},
-{name:"Lasaña de verduras", type:"comida", ingredients:["pasta","verduras","queso"]},
-{name:"Canelones de carne", type:"comida", ingredients:["pasta","carne","queso"]},
-{name:"Canelones de espinacas", type:"comida", ingredients:["pasta","espinaca","queso"]},
-{name:"Gnocchi con salsa", type:"comida", ingredients:["gnocchi","tomate","queso"]},
-{name:"Raviolis de ricotta", type:"comida", ingredients:["pasta","ricotta","tomate"]},
-{name:"Tortellini con crema", type:"comida", ingredients:["pasta","nata","queso"]},
-{name:"Arroz tres delicias", type:"comida", ingredients:["arroz","huevo","guisantes"]},
-{name:"Arroz a la cubana", type:"comida", ingredients:["arroz","huevo","plátano"]},
-{name:"Arroz con verduras", type:"comida", ingredients:["arroz","verduras"]},
-{name:"Arroz negro", type:"comida", ingredients:["arroz","sepia","tinta"]},
-{name:"Arroz con leche", type:"cena", ingredients:["arroz","leche","azúcar"]},
-{name:"Paella de verduras", type:"comida", ingredients:["arroz","verduras"]},
-{name:"Paella mixta", type:"comida", ingredients:["arroz","carne","marisco"]},
-{name:"Fideuá de verduras", type:"comida", ingredients:["fideos","verduras"]},
-{name:"Fabada asturiana", type:"comida", ingredients:["fabes","chorizo","morcilla"]},
-{name:"Cazuela de mariscos", type:"comida", ingredients:["marisco","tomate"]},
-{name:"Estofado de ternera", type:"comida", ingredients:["ternera","patata","cebolla"]},
-{name:"Estofado de cordero", type:"comida", ingredients:["cordero","patata"]},
-{name:"Carrilleras al vino tinto", type:"comida", ingredients:["carrilleras","vino tinto"]},
-{name:"Solomillo al horno", type:"comida", ingredients:["solomillo","aceite"]},
-{name:"Lomo de cerdo a la plancha", type:"comida", ingredients:["lomo","sal"]},
-{name:"Costillas barbacoa", type:"comida", ingredients:["costillas","barbacoa"]},
-{name:"Albóndigas en salsa", type:"comida", ingredients:["carne","tomate","huevo"]},
-{name:"Filetes rusos", type:"comida", ingredients:["carne","huevo"]},
-{name:"Hamburguesa casera", type:"comida", ingredients:["carne","pan"]},
-{name:"Salmón a la plancha", type:"comida", ingredients:["salmón","aceite","limón"]},
-{name:"Salmón al horno con verduras", type:"comida", ingredients:["salmón","zanahoria","calabacín"]},
-{name:"Bacalao al horno", type:"comida", ingredients:["bacalao","patata","pimiento"]},
-{name:"Bacalao con tomate", type:"comida", ingredients:["bacalao","tomate","cebolla"]},
-{name:"Merluza en salsa verde", type:"comida", ingredients:["merluza","ajo","perejil"]},
-{name:"Merluza rellena", type:"comida", ingredients:["merluza","gambas","huevo"]},
-{name:"Calamares rellenos", type:"comida", ingredients:["calamar","carne","huevo"]},
-{name:"Chipirones a la plancha", type:"cena", ingredients:["chipirón","aceite","sal"]},
-{name:"Pulpo a la gallega", type:"cena", ingredients:["pulpo","patata","pimentón"]},
-{name:"Gambas al ajillo", type:"cena", ingredients:["gambas","ajo","aceite"]},
-{name:"Langostinos a la plancha", type:"cena", ingredients:["langostinos","aceite","sal"]},
-{name:"Camarones al horno", type:"cena", ingredients:["camarón","aceite","limón"]},
-{name:"Paella de marisco", type:"comida", ingredients:["arroz","marisco","pimiento","azafrán"]},
-{name:"Fideuá de marisco", type:"comida", ingredients:["fideos","marisco","caldo"]},
-{name:"Arroz con bogavante", type:"comida", ingredients:["arroz","bogavante","pimiento"]},
-{name:"Arroz con calamares", type:"comida", ingredients:["arroz","calamares","tomate"]},
-{name:"Estofado de ternera", type:"comida", ingredients:["ternera","patata","cebolla"]},
-{name:"Estofado de cordero", type:"comida", ingredients:["cordero","patata","zanahoria"]},
-{name:"Carrilleras al vino tinto", type:"comida", ingredients:["carrilleras","vino tinto","cebolla"]},
-{name:"Solomillo al horno", type:"comida", ingredients:["solomillo","aceite","ajo"]},
-{name:"Lomo de cerdo a la plancha", type:"comida", ingredients:["lomo","sal","pimienta"]},
-{name:"Costillas al horno", type:"comida", ingredients:["costillas","barbacoa","ajo"]},
-{name:"Albóndigas en salsa", type:"comida", ingredients:["carne","tomate","huevo"]},
-{name:"Filetes rusos", type:"comida", ingredients:["carne","huevo"]},
-{name:"Hamburguesa casera", type:"comida", ingredients:["carne","pan","queso"]},
-{name:"Pollo al horno", type:"comida", ingredients:["pollo","ajo","aceite"]},
-{name:"Pollo al curry", type:"comida", ingredients:["pollo","curry","nata"]},
-{name:"Pollo con champiñones", type:"comida", ingredients:["pollo","champiñón","cebolla"]},
-{name:"Pollo a la cerveza", type:"comida", ingredients:["pollo","cerveza","cebolla"]},
-{name:"Pollo en salsa de almendras", type:"comida", ingredients:["pollo","almendras","nata"]},
-{name:"Pollo en salsa de mostaza", type:"comida", ingredients:["pollo","mostaza","nata"]},
-{name:"Conejo al ajillo", type:"comida", ingredients:["conejo","ajo","aceite"]},
-{name:"Ternera guisada", type:"comida", ingredients:["ternera","patata","zanahoria"]},
-{name:"Ternera al horno", type:"comida", ingredients:["ternera","aceite","romero"]},
-{name:"Chuletas de cordero a la plancha", type:"comida", ingredients:["chuleta","sal","pimienta"]},
-{name:"Codillo al horno", type:"comida", ingredients:["codillo","ajo","vino blanco"]},
-{name:"Costillas barbacoa", type:"comida", ingredients:["costillas","salsa barbacoa"]},
-{name:"Carne guisada con verduras", type:"comida", ingredients:["carne","patata","zanahoria"]},
-{name:"Filete de ternera a la plancha", type:"cena", ingredients:["ternera","aceite","sal"]},
-{name:"Lomo de cerdo al horno", type:"comida", ingredients:["lomo","ajo","pimienta"]},
-{name:"Jamón asado", type:"comida", ingredients:["jamón","miel","vino blanco"]},
-{name:"Codornices al horno", type:"comida", ingredients:["codorniz","ajo","vino blanco"]},
-{name:"Pollo relleno", type:"comida", ingredients:["pollo","jamón","queso"]},
-{name:"Pollo frito", type:"comida", ingredients:["pollo","harina","aceite"]},
-{name:"Alitas de pollo al horno", type:"cena", ingredients:["alitas","sal","pimienta"]},
-{name:"Carne asada con verduras", type:"comida", ingredients:["carne","patata","zanahoria"]},
-{name:"Chuletas de cerdo a la plancha", type:"comida", ingredients:["chuleta","sal","aceite"]},
-{name:"Pechuga de pollo rellena", type:"comida", ingredients:["pollo","jamón","queso"]},
-{name:"Pollo a la naranja", type:"comida", ingredients:["pollo","naranja","salsa soja"]},
-{name:"Sopa de pescado", type:"cena", ingredients:["pescado","marisco","verduras"]},
-{name:"Caldo gallego", type:"cena", ingredients:["grelos","patata","chorizo","costilla"]},
-{name:"Crema de marisco", type:"cena", ingredients:["marisco","nata","verduras"]},
-{name:"Clam chowder española", type:"cena", ingredients:["almejas","patata","nata"]},
-{name:"Guiso de rape", type:"comida", ingredients:["rape","patata","tomate"]},
-{name:"Merluza en salsa de limón", type:"cena", ingredients:["merluza","limón","aceite"]},
-{name:"Salmón en papillote", type:"cena", ingredients:["salmón","verduras","limón"]},
-{name:"Trucha a la navarra", type:"cena", ingredients:["trucha","jamón","aceite"]},
-{name:"Lenguado a la meunière", type:"cena", ingredients:["lenguado","mantequilla","limón"]},
-{name:"Lubina al horno", type:"cena", ingredients:["lubina","aceite","limón"]},
-{name:"Dorada a la sal", type:"cena", ingredients:["dorada","sal","limón"]},
-{name:"Atún a la plancha", type:"cena", ingredients:["atún","aceite","sal"]},
-{name:"Tartar de atún", type:"cena", ingredients:["atún","aguacate","soja"]},
-{name:"Pulpo a la gallega", type:"cena", ingredients:["pulpo","patata","pimentón"]},
-{name:"Sepia a la plancha", type:"cena", ingredients:["sepia","aceite","sal"]},
-{name:"Arroz con marisco", type:"comida", ingredients:["arroz","marisco","pimiento"]},
-{name:"Fideuá de pescado", type:"comida", ingredients:["fideos","pescado","caldo"]},
-{name:"Arroz a banda", type:"comida", ingredients:["arroz","pescado","caldo"]},
-{name:"Arroz con bogavante", type:"comida", ingredients:["arroz","bogavante","azafrán"]},
-{name:"Arroz negro con calamares", type:"comida", ingredients:["arroz","calamares","tinta"]},
-{name:"Arroz con sepia", type:"comida", ingredients:["arroz","sepia","pimiento"]},
-{name:"Paella de pollo y marisco", type:"comida", ingredients:["arroz","pollo","marisco"]},
-{name:"Paella mixta con conejo", type:"comida", ingredients:["arroz","pollo","conejo","marisco"]},
-{name:"Lomo de cerdo con salsa de manzana", type:"comida", ingredients:["lomo","manzana","miel"]},
-{name:"Pollo al horno con patatas", type:"comida", ingredients:["pollo","patata","ajo"]},
-{name:"Estofado de ternera con champiñones", type:"comida", ingredients:["ternera","champiñón","cebolla"]},
-{name:"Carrilleras de cerdo al vino", type:"comida", ingredients:["carrillera","vino tinto","cebolla"]},
-{name:"Solomillo de ternera con salsa de setas", type:"comida", ingredients:["solomillo","setas","nata"]},
-{name:"Costillas de cordero al horno", type:"comida", ingredients:["costillas","romero","ajo"]},
-{name:"Albóndigas en salsa de tomate", type:"comida", ingredients:["carne","tomate","huevo"]},
-{name:"Filetes de ternera a la plancha", type:"cena", ingredients:["ternera","aceite","sal"]},
-{name:"Chuletas de cerdo al ajillo", type:"comida", ingredients:["chuleta","ajo","aceite"]},
-{name:"Pollo al limón", type:"comida", ingredients:["pollo","limón","aceite"]},
-{name:"Pollo a la mostaza", type:"comida", ingredients:["pollo","mostaza","nata"]},
-{name:"Pollo al ajo y perejil", type:"comida", ingredients:["pollo","ajo","perejil"]},
-{name:"Pollo con verduras al wok", type:"comida", ingredients:["pollo","verduras","soja"]},
-{name:"Salmón en salsa de eneldo", type:"cena", ingredients:["salmón","eneldo","nata"]},
-{name:"Merluza con almejas", type:"cena", ingredients:["merluza","almejas","vino blanco"]},
-{name:"Pulpo con patatas", type:"cena", ingredients:["pulpo","patata","aceite"]},
-{name:"Calamares en su tinta", type:"cena", ingredients:["calamares","tinta","cebolla"]},
-{name:"Guiso de rape y gambas", type:"comida", ingredients:["rape","gambas","tomate"]},
-{name:"Pollo al horno con verduras", type:"comida", ingredients:["pollo","zanahoria","calabacín"]},
-{name:"Pollo en salsa de almendras", type:"comida", ingredients:["pollo","almendras","nata"]},
-{name:"Pollo al ajillo con patatas", type:"comida", ingredients:["pollo","ajo","patata"]},
-{name:"Pechuga de pollo a la plancha", type:"cena", ingredients:["pollo","aceite","sal"]},
-{name:"Alitas de pollo al horno", type:"cena", ingredients:["alitas","aceite","pimienta"]},
-{name:"Muslos de pollo al horno", type:"comida", ingredients:["muslos","ajo","aceite"]},
-{name:"Lomo de cerdo al horno", type:"comida", ingredients:["lomo","sal","ajo"]},
-{name:"Chuletas de cerdo a la plancha", type:"comida", ingredients:["chuleta","sal","aceite"]},
-{name:"Costillas de cerdo al horno", type:"comida", ingredients:["costillas","barbacoa","ajo"]},
-{name:"Estofado de ternera con patatas", type:"comida", ingredients:["ternera","patata","zanahoria"]},
-{name:"Ternera guisada con verduras", type:"comida", ingredients:["ternera","patata","zanahoria"]},
-{name:"Solomillo de ternera al horno", type:"comida", ingredients:["solomillo","aceite","romero"]},
-{name:"Carrilleras de cerdo al vino tinto", type:"comida", ingredients:["carrillera","vino tinto","cebolla"]},
-{name:"Filete de ternera a la plancha", type:"cena", ingredients:["ternera","aceite","sal"]},
-{name:"Pollo al curry con arroz", type:"comida", ingredients:["pollo","curry","arroz"]},
-{name:"Pollo con champiñones", type:"comida", ingredients:["pollo","champiñón","cebolla"]},
-{name:"Arroz con bogavante", type:"comida", ingredients:["arroz","bogavante","azafrán"]},
-{name:"Arroz con marisco", type:"comida", ingredients:["arroz","marisco","pimiento"]},
-{name:"Arroz negro con calamares", type:"comida", ingredients:["arroz","calamares","tinta"]},
-{name:"Arroz a banda", type:"comida", ingredients:["arroz","pescado","caldo"]},
-{name:"Fideuá de marisco", type:"comida", ingredients:["fideos","marisco","caldo"]},
-{name:"Espaguetis boloñesa", type:"comida", ingredients:["pasta","carne","tomate"]},
-{name:"Espaguetis carbonara", type:"comida", ingredients:["pasta","huevo","queso"]},
-{name:"Pasta con salsa de carne", type:"comida", ingredients:["pasta","carne","tomate"]},
-{name:"Macarrones con carne y queso", type:"comida", ingredients:["pasta","carne","queso"]},
-{name:"Lasaña de carne", type:"comida", ingredients:["pasta","carne","queso"]},
-{name:"Canelones de carne", type:"comida", ingredients:["pasta","carne","queso"]},
-{name:"Raviolis de carne", type:"comida", ingredients:["pasta","carne","tomate"]},
-{name:"Gnocchi con carne y tomate", type:"comida", ingredients:["gnocchi","carne","tomate"]},
-{name:"Pizza de jamón y queso", type:"comida", ingredients:["masa","jamón","queso"]},
-{name:"Pizza pepperoni", type:"comida", ingredients:["masa","pepperoni","queso"]},
-{name:"Pizza cuatro quesos", type:"comida", ingredients:["masa","queso","nata"]},
-{name:"Pizza barbacoa", type:"comida", ingredients:["masa","carne","salsa barbacoa"]},
-{name:"Bacalao al horno con patatas", type:"comida", ingredients:["bacalao","patata","pimiento"]},
-{name:"Merluza en salsa verde", type:"comida", ingredients:["merluza","ajo","perejil"]},
-{name:"Salmón al horno con limón", type:"comida", ingredients:["salmón","limón","aceite"]},
-{name:"Trucha a la plancha", type:"cena", ingredients:["trucha","aceite","limón"]},
-{name:"Lubina al horno", type:"cena", ingredients:["lubina","aceite","sal"]},
-{name:"Dorada a la sal", type:"cena", ingredients:["dorada","sal","limón"]},
-{name:"Atún a la plancha", type:"cena", ingredients:["atún","aceite","sal"]},
-{name:"Pulpo a la gallega", type:"cena", ingredients:["pulpo","patata","pimentón"]},
-{name:"Calamares a la romana", type:"cena", ingredients:["calamar","harina","huevo"]},
-{name:"Sepia a la plancha", type:"cena", ingredients:["sepia","aceite","sal"]},
-{name:"Gambas al ajillo", type:"cena", ingredients:["gambas","ajo","aceite"]},
-{name:"Langostinos a la plancha", type:"cena", ingredients:["langostinos","aceite","sal"]},
-{name:"Mejillones al vapor", type:"cena", ingredients:["mejillones","vino blanco","ajo"]},
-{name:"Sopa de pescado", type:"cena", ingredients:["pescado","marisco","verduras"]},
-{name:"Caldo gallego con carne", type:"cena", ingredients:["grelos","patata","chorizo","costilla"]},
-{name:"Crema de marisco", type:"cena", ingredients:["marisco","nata","verduras"]},
-{name:"Estofado de cordero con patatas", type:"comida", ingredients:["cordero","patata","zanahoria"]},
-{name:"Costillas de cordero al horno", type:"comida", ingredients:["costillas","romero","ajo"]},
-{name:"Carrilleras de cerdo al horno", type:"comida", ingredients:["carrillera","vino tinto","cebolla"]},
-{name:"Solomillo de cerdo a la plancha", type:"comida", ingredients:["solomillo","aceite","sal"]},
-{name:"Codillo al horno", type:"comida", ingredients:["codillo","vino blanco","ajo"]},
-{name:"Jamón asado con miel", type:"comida", ingredients:["jamón","miel","vino blanco"]},
-{name:"Pollo relleno de jamón y queso", type:"comida", ingredients:["pollo","jamón","queso"]},
-{name:"Pollo frito crujiente", type:"comida", ingredients:["pollo","harina","aceite"]},
-{name:"Albóndigas en salsa de champiñones", type:"comida", ingredients:["carne","champiñón","tomate"]},
-{name:"Filetes rusos con huevo", type:"comida", ingredients:["carne","huevo"]},
-{name:"Hamburguesa con queso y bacon", type:"comida", ingredients:["carne","queso","bacon","pan"]},
-{name:"Postre flan casero", type:"cena", ingredients:["huevo","leche","azúcar"]},
-{name:"Natillas", type:"cena", ingredients:["huevo","leche","azúcar"]},
-{name:"Arroz con leche", type:"cena", ingredients:["arroz","leche","azúcar"]},
-{name:"Tarta de manzana", type:"cena", ingredients:["manzana","harina","huevo","azúcar"]},
-{name:"Tarta de queso al horno", type:"cena", ingredients:["queso","huevo","azúcar","masa"]},
-{name:"Brownie de chocolate", type:"cena", ingredients:["chocolate","huevo","azúcar","harina"]},
-{name:"Bizcocho casero", type:"cena", ingredients:["huevo","harina","azúcar","mantequilla"]},
-{name:"Magdalenas caseras", type:"cena", ingredients:["huevo","harina","azúcar","aceite"]},
-{name:"Mousse de chocolate", type:"cena", ingredients:["chocolate","nata","huevo","azúcar"]},
-{name:"Crema catalana", type:"cena", ingredients:["leche","huevo","azúcar"]},
-{name:"Helado casero", type:"cena", ingredients:["nata","huevo","azúcar","fruta"]},
-{name:"Fruta fresca con yogur", type:"cena", ingredients:["fruta","yogur"]},
-{name:"Compota de manzana", type:"cena", ingredients:["manzana","azúcar","canela"]},
-{name:"Tarta de Santiago", type:"cena", ingredients:["almendra","huevo","azúcar"]},
-{name:"Galletas caseras", type:"cena", ingredients:["harina","huevo","azúcar","mantequilla"]},
-{name:"Brownie con nueces", type:"cena", ingredients:["chocolate","huevo","azúcar","nueces"]},
-{name:"Flan de huevo y caramelo", type:"cena", ingredients:["huevo","leche","azúcar","caramelo"]},
-{name:"Tarta de chocolate", type:"cena", ingredients:["chocolate","harina","huevo","azúcar"]},
-{name:"Bizcocho de yogur", type:"cena", ingredients:["harina","huevo","azúcar","yogur"]},
-{name:"Trufas de chocolate", type:"cena", ingredients:["chocolate","nata","azúcar"]},
-{name:"Crepes rellenos de chocolate", type:"cena", ingredients:["harina","huevo","leche","chocolate"]},
-{name:"Churros con chocolate", type:"cena", ingredients:["harina","agua","azúcar","chocolate"]},
-{name:"Tarta de frutas", type:"cena", ingredients:["masa","frutas","crema"]},
-{name:"Pudin de pan", type:"cena", ingredients:["pan","leche","huevo","azúcar"]},
-{name:"Arroz con leche y canela", type:"cena", ingredients:["arroz","leche","azúcar","canela"]},
-{name:"Natillas con galleta", type:"cena", ingredients:["huevo","leche","azúcar","galletas"]},
-{name:"Mousse de limón", type:"cena", ingredients:["limón","nata","huevo","azúcar"]},
-{name:"Tarta de coco", type:"cena", ingredients:["coco","huevo","azúcar","masa"]},
-{name:"Helado de vainilla", type:"cena", ingredients:["nata","leche","azúcar","vainilla"]},
-{name:"Bizcocho de chocolate", type:"cena", ingredients:["harina","huevo","azúcar","chocolate"]},
-{name:"Flan de chocolate", type:"cena", ingredients:["huevo","leche","azúcar","chocolate"]},
-{name:"Tarta de naranja", type:"cena", ingredients:["naranja","huevo","azúcar","masa"]},
-{name:"Mousse de café", type:"cena", ingredients:["café","nata","huevo","azúcar"]},
-{name:"Brownie con chocolate blanco", type:"cena", ingredients:["chocolate","huevo","azúcar","mantequilla"]},
-{name:"Galletas de avena y chocolate", type:"cena", ingredients:["harina","avena","chocolate","huevo"]},
-{name:"Tarta de fresa", type:"cena", ingredients:["fresas","masa","azúcar","huevo"]},
-{name:"Flan de vainilla", type:"cena", ingredients:["huevo","leche","azúcar","vainilla"]},
-{name:"Bizcocho marmolado", type:"cena", ingredients:["huevo","harina","azúcar","chocolate"]},
-{name:"Crepes de nata y chocolate", type:"cena", ingredients:["harina","huevo","leche","nata","chocolate"]},
-{name:"Tarta de chocolate y nueces", type:"cena", ingredients:["chocolate","huevo","azúcar","nueces"]},
-{name:"Pudin de chocolate", type:"cena", ingredients:["chocolate","huevo","leche","azúcar"]},
-{name:"Tarta de limón y merengue", type:"cena", ingredients:["limón","huevo","azúcar","masa"]},
-{name:"Brownie con caramelo", type:"cena", ingredients:["chocolate","huevo","azúcar","caramelo"]},
-{name:"Tarta tres chocolates", type:"cena", ingredients:["chocolate negro","chocolate blanco","chocolate con leche","nata","huevo"]},
-{name:"Galletas de mantequilla", type:"cena", ingredients:["harina","mantequilla","azúcar","huevo"]},
-{name:"Bizcocho de zanahoria", type:"cena", ingredients:["zanahoria","harina","huevo","azúcar"]},
-{name:"Tarta de queso y frutos rojos", type:"cena", ingredients:["queso","huevo","azúcar","frutos rojos"]},
-{name:"Mousse de frutos del bosque", type:"cena", ingredients:["frutos rojos","nata","azúcar","huevo"]},
-{name:"Flan de café", type:"cena", ingredients:["café","huevo","leche","azúcar"]},
-{name:"Natillas con caramelo", type:"cena", ingredients:["huevo","leche","azúcar","caramelo"]}
-];
+
 
 
 // ======================================================
@@ -718,15 +445,12 @@ const menuShoppingSelect = document.getElementById("menuShoppingListSelect");
 const menuShoppingButton = document.getElementById("generateMenuShoppingBtn");
 const menuShoppingFeedback = document.getElementById("menuShoppingFeedback");
 
-function normalizeRecipeName(value) {
-  return String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
-}
-
 async function loadMenuShoppingLists(householdId) {
   if (!menuShoppingSelect || !householdId) return;
   menuShoppingSelect.innerHTML = '<option value="">Selecciona una lista</option>';
   const listsSnap = await getDocs(query(collection(window.db, "shoppingLists"), where("householdId", "==", householdId)));
   listsSnap.forEach(listDoc => {
+    if(listDoc.data().archived===true)return;
     const option = document.createElement("option");
     option.value = listDoc.id;
     option.textContent = listDoc.data().name || "Lista de la compra";
@@ -741,145 +465,125 @@ window.addEventListener("micasa:shopping-lists-updated", () => {
   loadMenuShoppingLists(window.currentHouseholdId).catch(console.error);
 });
 
+const reviewModal=document.getElementById("menuIngredientsModal");
+const reviewList=document.getElementById("ingredientReviewList");
+const reviewStatus=document.getElementById("ingredientReviewStatus");
+const confirmIngredients=document.getElementById("confirmMenuIngredients");
+let reviewContext=null;
+const lookupButton=document.getElementById("lookupMissingIngredients");
+function renderIngredientReview(meals,oldChecks=new Map()){
+ const items=uniqueIngredients(meals.flatMap(r=>r.ingredients));
+ reviewList.replaceChildren();
+ for(const name of items){const label=document.createElement("label"),input=document.createElement("input"),span=document.createElement("span");input.type="checkbox";input.checked=oldChecks.get(ingredientKey(name))??true;input.value=name;span.textContent=name;label.append(input,span);reviewList.append(label);}
+ const uncertain=meals.filter(r=>r.uncertain).map(r=>r.name);
+ document.getElementById("ingredientReviewSummary").textContent=`${items.length} ingredientes de ${meals.length} platos. Revisa las cantidades y desmarca lo que ya tienes.`+(uncertain.length?" Comprueba estos platos (análisis orientativo o no identificado): "+[...new Set(uncertain)].join("; ")+".":"");
+ lookupButton.classList.toggle("hidden",!uncertain.length);
+}
+lookupButton.onclick=async()=>{
+ const ctx=reviewContext;
+ if(!ctx)return;
+ lookupButton.disabled=true;confirmIngredients.disabled=true;reviewStatus.textContent="Buscando fichas exactas en TheMealDB…";
+ const checks=new Map([...reviewList.querySelectorAll("input")].map(el=>[ingredientKey(el.value),el.checked]));
+ let count=0;
+ try{
+  const candidates=[...new Set(ctx.meals.filter(r=>r.uncertain).map(r=>r.name))];
+  for(let i=0;i<candidates.length;i+=3){
+   const results=await Promise.all(candidates.slice(i,i+3).map(name=>lookupExactMeal(name).catch(()=>null)));
+   if(ctx!==reviewContext||ctx.householdId!==window.currentHouseholdId)return;
+   for(const recipe of results.filter(Boolean)){
+    count++;
+    ctx.meals=ctx.meals.map(r=>normalize(r.name)===normalize(recipe.name)?{...recipe,uncertain:false}:r);
+   }
+  }
+  renderIngredientReview(ctx.meals,checks);
+  reviewStatus.textContent=count?`He recuperado ${count} fichas exactas. Revisa los ingredientes.`:"No se encontraron fichas exactas de los platos restantes. Añade manualmente lo que falte.";
+ }finally{lookupButton.disabled=false;confirmIngredients.disabled=false;}
+};
+
+function closeReview(){if(confirmIngredients.disabled)return;reviewModal.classList.add("hidden");reviewContext=null;}
+document.getElementById("closeMenuIngredients").onclick=closeReview;
+window.addEventListener("micasa:household-cleared",()=>{reviewContext=null;reviewModal.classList.add("hidden");++menuLoadSequence;mealDetailsBySlot={};menuReady=false;clearMenu();});
 menuShoppingButton?.addEventListener("click", async () => {
-  const householdId = window.currentHouseholdId;
-  const listId = menuShoppingSelect?.value;
-  if (!householdId || !listId) {
-    menuShoppingFeedback.textContent = "Selecciona primero una lista de la compra.";
-    menuShoppingFeedback.classList.remove("hidden");
-    return;
+  const householdId = window.currentHouseholdId, listId=menuShoppingSelect.value, week=getWeekId();
+  if (!householdId || !listId || !menuReady) {
+    menuShoppingFeedback.textContent = !menuReady?"Espera a que se cargue el menú.":"Selecciona primero una lista de la compra.";
+    menuShoppingFeedback.classList.remove("hidden");return;
   }
-
-  const mealNames = Array.from(document.querySelectorAll(".editable-meal span"))
-    .map(span => span.textContent.trim()).filter(Boolean);
-  const ingredientSet = new Set();
-  const unmatchedMeals = [];
-  mealNames.forEach(mealName => {
-    const recipe = recipes.find(item => normalizeRecipeName(item.name) === normalizeRecipeName(mealName));
-    if (!recipe) unmatchedMeals.push(mealName);
-    else recipe.ingredients.forEach(ingredient => ingredientSet.add(ingredient.trim()));
-  });
-
-  if (!ingredientSet.size) {
-    menuShoppingFeedback.textContent = "No he encontrado recetas con ingredientes asociados en este menú. Prueba con recetas del buscador o añade ingredientes manualmente.";
-    menuShoppingFeedback.classList.remove("hidden");
-    return;
-  }
-
-  menuShoppingButton.disabled = true;
-  menuShoppingButton.textContent = "Añadiendo…";
-  try {
-    const productsRef = collection(window.db, "shoppingLists", listId, "products");
-    const existingSnap = await getDocs(productsRef);
-    const existing = new Set(existingSnap.docs.map(d => normalizeRecipeName(d.data().name)));
-    let added = 0;
-    let skipped = 0;
-    for (const ingredient of ingredientSet) {
-      if (existing.has(normalizeRecipeName(ingredient))) { skipped++; continue; }
-      await addDoc(productsRef, {
-        name: ingredient,
-        qty: "1",
-        price: 0,
-        completed: false,
-        source: "weekly-menu",
-        createdAt: serverTimestamp()
-      });
-      added++;
-    }
-    const unmatchedText = unmatchedMeals.length ? ` No se han podido desglosar ${unmatchedMeals.length} plato(s) sin receta asociada.` : "";
-    menuShoppingFeedback.textContent = `${added} ingrediente(s) añadidos${skipped ? `; ${skipped} ya estaban en la lista` : ""}.${unmatchedText} Ajusta las cantidades según las raciones.`;
-    menuShoppingFeedback.classList.remove("hidden");
-    window.dispatchEvent(new CustomEvent("micasa:shopping-updated"));
-  } catch (error) {
-    console.error("Error al generar la compra desde el menú", error);
-    menuShoppingFeedback.textContent = "No se ha podido actualizar la lista. Comprueba tu conexión e inténtalo de nuevo.";
-    menuShoppingFeedback.classList.remove("hidden");
-  } finally {
-    menuShoppingButton.disabled = false;
-    menuShoppingButton.textContent = "Añadir ingredientes";
-  }
+  const meals=Array.from(document.querySelectorAll(".editable-meal")).map(el=>{
+    const key=el.dataset.day+"_"+el.dataset.type;
+    return analyzeMeal(el.querySelector("span").textContent,mealDetailsBySlot[key]);
+  }).filter(r=>r.name.trim());
+  if(!meals.length){menuShoppingFeedback.textContent="No hay platos en esta semana.";menuShoppingFeedback.classList.remove("hidden");return;}
+  reviewContext={householdId,listId,week,userId:auth.currentUser?.uid,meals};
+  renderIngredientReview(meals);
+  document.getElementById("extraMenuIngredients").value="";
+  reviewStatus.textContent="";
+  reviewModal.classList.remove("hidden");
+  reviewModal.querySelector(".modal-card").scrollTop=0;
 });
+confirmIngredients.onclick=async()=>{
+  const ctx=reviewContext;
+  if(!ctx||ctx.householdId!==window.currentHouseholdId||ctx.week!==getWeekId()||ctx.userId!==auth.currentUser?.uid){closeReview();return;}
+  const values=uniqueIngredients([...reviewList.querySelectorAll("input:checked")].map(x=>x.value).concat(document.getElementById("extraMenuIngredients").value.split(/[,;\n]+/)));
+  if(!values.length){reviewStatus.textContent="Selecciona o escribe algún ingrediente.";return;}
+  confirmIngredients.disabled=true;reviewStatus.textContent="Guardando ingredientes…";
+  try{
+    const list=await getDoc(doc(db,"shoppingLists",ctx.listId));
+    if(!list.exists()||list.data().archived===true||list.data().householdId!==ctx.householdId||!await isCurrentUserHouseholdMember(ctx.householdId))throw Error("Lista no disponible");
+    const ref=collection(db,"shoppingLists",ctx.listId,"products");
+    const existing=new Set((await getDocs(ref)).docs.filter(d=>!d.data().completed).map(d=>ingredientKey(d.data().name)));
+    if(ctx!==reviewContext||ctx.householdId!==window.currentHouseholdId||ctx.userId!==auth.currentUser?.uid)throw Error("Sesión modificada");
+    const pending=values.filter(x=>!existing.has(ingredientKey(x)));
+    if(pending.length>450)throw Error("Demasiados ingredientes");
+    if(pending.length){const batch=writeBatch(db);for(const name of pending)batch.set(doc(ref),{name,qty:"1",price:0,completed:false,source:"weekly-menu",createdAt:serverTimestamp()});await batch.commit();}
+    menuShoppingFeedback.textContent=`${pending.length} ingredientes añadidos; ${values.length-pending.length} ya estaban pendientes. Ajusta las cantidades según las raciones.`;
+    menuShoppingFeedback.classList.remove("hidden");reviewModal.classList.add("hidden");reviewContext=null;
+    window.dispatchEvent(new CustomEvent("micasa:shopping-updated"));
+  }catch(error){console.error(error);reviewStatus.textContent="No se ha podido guardar. Comprueba los permisos y la conexión.";}
+  finally{confirmIngredients.disabled=false;}
+};
 
 // ======================================================
 // BUSCAR RECETAS
 // ======================================================
 
-window.findRecipes = function() {
-
-  const input = document.getElementById("ingredientInput").value;
-
-  const userIngredients = input
-    .toLowerCase()
-    .split(",")
-    .map(i => i.trim());
-
-  const results = recipes
-    .map(recipe => {
-
-      const matches = recipe.ingredients.filter(ing =>
-        userIngredients.includes(ing)
-      ).length;
-
-      return {...recipe, matches};
-
-    })
-
-    .filter(r => r.matches > 0)
-    .sort((a,b) => b.matches - a.matches);
-
-  showRecipes(results);
-
-};
-
-
-// ======================================================
-// MOSTRAR RECETAS
-// ======================================================
-
-function showRecipes(recipesList){
-
-  const container = document.getElementById("recipeResults");
-  container.innerHTML = "";
-
-  if(recipesList.length === 0){
-    container.innerHTML = "No hay recetas con esos ingredientes";
-    return;
-  }
-
-  recipesList.slice(0,20).forEach(recipe => {
-
-    const div = document.createElement("div");
-    div.className = "recipe-result";
-
-    const name = document.createElement("div");
-    name.textContent = recipe.name;
-    name.style.fontWeight = "600";
-
-    const matches = document.createElement("span");
-    matches.className = "matches";
-    matches.textContent = `${recipe.matches} coincidencia${recipe.matches>1?'s':''}`;
-
-    const ingredients = document.createElement("span");
-    ingredients.className = "ingredients";
-    ingredients.textContent = recipe.ingredients.join(", ");
-
-    div.appendChild(name);
-    div.appendChild(matches);
-    div.appendChild(ingredients);
-
-    div.addEventListener("click", () => {
-
-      selectedRecipe = recipe;
-      showRecipePicker(recipe);
-
-    });
-
-    container.appendChild(div);
-
-  });
-
+const resultsContainer=document.getElementById("recipeResults");
+let recipeSearchVersion=0, recipePickVersion=0;
+function addWebLink(input) {
+ const link=document.createElement("a");link.className="recipe-web-link";link.target="_blank";link.rel="noopener noreferrer";link.textContent="Ver más recetas en la web";
+ link.href="https://www.google.com/search?q="+encodeURIComponent("receta "+input+" ingredientes");
+ resultsContainer.append(link);
 }
-
+function showRecipes(list, message="", input="", loadMore=null) {
+ resultsContainer.replaceChildren();
+ if(message||!list.length){const p=document.createElement("p");p.className="recipe-ingredient-preview";p.textContent=message||"No se encontraron recetas.";resultsContainer.append(p);}
+ for(const recipe of list){
+  const button=document.createElement("button");button.type="button";button.className="recipe-result";
+  const name=document.createElement("strong"), subtitle=document.createElement("small");
+  name.textContent=recipe.name;
+  subtitle.textContent=[recipe.source||"MiCasa",recipe.area,recipe.category,recipe.matches?recipe.matches+" coincidencias":""].filter(Boolean).join(" · ");
+  button.append(name,subtitle);
+  if(recipe.ingredients?.length){const ingredients=document.createElement("small");ingredients.textContent=recipe.ingredients.join(", ");button.append(ingredients);}
+  button.addEventListener("click",async()=>{
+    const version=++recipePickVersion;
+    if(recipe.ingredients?.length){showRecipePicker(recipe);return;}
+    button.disabled=true;subtitle.textContent="Cargando ingredientes…";
+    try{
+      const detail=recipe.source==="TheMealDB"?await mealDetails(recipe):await spoonDetails(recipe);
+      if(version===recipePickVersion&&!document.getElementById("recipeModal").classList.contains("hidden"))showRecipePicker(detail);
+    }catch(error){subtitle.textContent="No se han podido consultar los ingredientes. Toca para reintentar.";}
+    finally{button.disabled=false;}
+  });
+  resultsContainer.append(button);
+ }
+ if(loadMore){const more=document.createElement("button");more.type="button";more.textContent="Cargar más resultados";more.onclick=()=>loadMore(more);resultsContainer.append(more);}
+ if(input)addWebLink(input);
+}
+window.findRecipes=function(){
+ const input=document.getElementById("ingredientInput").value.trim();
+ ++recipeSearchVersion;++recipePickVersion;
+ showRecipes(input?findLocalRecipes(input):[],input?"":"Escribe un plato o ingrediente.",input);
+};
 
 // ======================================================
 // MODAL SELECCIONAR DIA
@@ -892,6 +596,7 @@ function showRecipePicker(recipe){
   selectedRecipe = recipe;
 
   document.getElementById("selectedRecipeName").textContent = recipe.name;
+  document.getElementById("selectedRecipeIngredients").textContent = recipe.ingredients?.length ? "Ingredientes: "+recipe.ingredients.join(", ") : "No se dispone de ingredientes.";
 
   document
   .getElementById("recipePickerModal")
@@ -915,31 +620,18 @@ document.getElementById("closePickerBtn").onclick = () => {
 // ASIGNAR RECETA AL MENU SEMANAL
 // ======================================================
 
-document.getElementById("assignRecipeBtn").onclick = () => {
-
-  const day = document.getElementById("pickerDay").value;
-  const type = document.getElementById("pickerType").value;
-
-  const mealDiv = document.querySelector(
-  `.editable-meal[data-day="${day}"][data-type="${type}"] span`
-  );
-
-  if(mealDiv && selectedRecipe){
-    mealDiv.textContent = selectedRecipe.name;
-  }
-
-  document
-  .getElementById("recipePickerModal")
-  .classList
-  .add("hidden");
-
-  selectedRecipe = null;
-
-  // 🔥 GUARDAR MENU ACTUALIZADO EN FIREBASE
-  saveMenuToFirebase();
-
+document.getElementById("assignRecipeBtn").onclick = async () => {
+  if(!menuReady||!selectedRecipe)return;
+  const day=document.getElementById("pickerDay").value, type=document.getElementById("pickerType").value;
+  const mealDiv=document.querySelector(`.editable-meal[data-day="${day}"][data-type="${type}"] span`);
+  if(!mealDiv)return;
+  const button=document.getElementById("assignRecipeBtn"), previous=mealDiv.textContent,key=day+"_"+type, previousDetail=mealDetailsBySlot[key];
+  button.disabled=true;mealDiv.textContent=selectedRecipe.name;
+  mealDetailsBySlot[key]={name:selectedRecipe.name,ingredients:uniqueIngredients(selectedRecipe.ingredients||[]),source:selectedRecipe.source||"MiCasa"};
+  try{await saveMenuToFirebase();refreshMealIcons();document.getElementById("recipePickerModal").classList.add("hidden");document.getElementById("recipeModal").classList.add("hidden");selectedRecipe=null;}
+  catch(error){mealDiv.textContent=previous;if(previousDetail)mealDetailsBySlot[key]=previousDetail;else delete mealDetailsBySlot[key];alert("No se pudo guardar la receta. Inténtalo de nuevo.");}
+  finally{button.disabled=false;}
 };
-
 
 // ======================================================
 // BOTON BUSCAR
@@ -972,213 +664,49 @@ function clearMenu(){
 
 }
 
-//BUSCAR RECETAS ONLINE TRADUCTOR
-
-// Diccionario de traducción rápida (ingles -> español)
-const translateES = {
-  chicken:"pollo",
-  beef:"ternera",
-  pork:"cerdo",
-  rice:"arroz",
-  pasta:"pasta",
-  fish:"pescado",
-  egg:"huevo",
-  cheese:"queso",
-  salad:"ensalada",
-  soup:"sopa",
-  bread:"pan",
-  tomato:"tomate",
-  potato:"patata",
-  onion:"cebolla",
-  mushroom:"champiñón",
-  bacon:"bacon",
-  tuna:"atún",
-  avocado:"aguacate",
-  carrot:"zanahoria",
-  zucchini:"calabacín",
-  cream:"crema",
-  curry:"curry"
-};
-
-// Función para traducir al español
-function translateToES(text){
-  return text.split(" ").map(word => {
-    const clean = word.toLowerCase().replace(/[.,]/g,"");
-    return translateES[clean] || word;
-  }).join(" ");
-}
-
-async function translateText(text){
-
-  // 1️⃣ Intentamos traducción local rápida
-  const localTranslation = translateToES(text);
-  if(localTranslation !== text){
-    return localTranslation; // ya traduce algunas palabras
-  }
-
-  // 2️⃣ Intentamos traducir online solo si la local no cambia nada
-  try {
-    const res = await fetch("https://libretranslate.de/translate", {
-      method: "POST",
-      headers: {"Content-Type":"application/json"},
-      body: JSON.stringify({
-        q: text,        
-        source: "en",
-        target: "es",
-        format: "text"
-      })
-    });
-
-    if(!res.ok) throw new Error("Respuesta no OK");
-
-    const data = await res.json();
-    return data.translatedText;
-
-  } catch(err) {
-    console.error("Error traduciendo:", err);
-    // 3️⃣ fallback: devolvemos la traducción local (si existe) o el original
-    return localTranslation || text;
-  }
-
-}
-// ======================================================
-// BUSCAR RECETAS ONLINE (TheMealDB)
-// ======================================================
-
-async function searchOnlineRecipes(){
-
-  const query = document.getElementById("ingredientInput").value.trim();
-
-  if(!query){
-    alert("Escribe un ingrediente o plato");
-    return;
-  }
-
-  try{
-
-    const url = `https://www.themealdb.com/api/json/v1/1/search.php?s=${query}`;
-
-    const res = await fetch(url);
-    const data = await res.json();
-
-    if(!data.meals){
-      showOnlineRecipes([]);
-      return;
-    }
-
-    showOnlineRecipes(data.meals);
-
-  }catch(err){
-
-    console.error("Error buscando recetas",err);
-
-  }
-
-}
-
-//MOSTRAR RESULTADOS ONLINE 
-async function showOnlineRecipes(meals){
-  const container = document.getElementById("recipeResults");
-  container.innerHTML = "";
-
-  if(meals.length === 0){
-    container.innerHTML = "No se encontraron recetas";
-    return;
-  }
-
-  for(const meal of meals){
-    const div = document.createElement("div");
-    div.className = "recipe-result";
-
-    div.innerHTML = `
-      <div style="font-weight:600">${await translateText(meal.strMeal)}</div>
-      <div>${meal.strCategory} - ${meal.strArea}</div>
-    `;
-
-    div.addEventListener("click", ()=>{
-      selectedRecipe = { name: meal.strMeal };
-      showRecipePicker(selectedRecipe);
-    });
-
-    container.appendChild(div);
-  }
-}
-
-document
-.getElementById("searchOnlineRecipesBtn")
-.addEventListener("click", searchOnlineRecipes);
-
-
-//RECETAS AVANZADAS
-
-// ======================================================
-// BUSCAR RECETAS SPOONACULAR
-// ======================================================
-
+// Fuentes online: búsqueda por nombre, ingredientes y traducciones en TheMealDB.
+// La opción avanzada mantiene la integración Spoonacular que ya existía.
 const SPOONACULAR_KEY = "80e33c256a29444683a0d97c9a92b5f9";
-
+async function searchOnlineRecipes(){
+ const input=document.getElementById("ingredientInput").value.trim(), version=++recipeSearchVersion;
+ ++recipePickVersion;
+ if(!input){showRecipes([],"Escribe un ingrediente o plato.");return;}
+ resultsContainer.textContent="Buscando por nombre e ingredientes…";
+ try {
+  const result=await searchMealDB(input);
+  if(version!==recipeSearchVersion)return;
+  const message=`${result.recipes.length} recetas de TheMealDB`+(result.failures?". Algunas consultas no respondieron.":"." );
+  showRecipes(result.recipes,message,input);
+ }catch(error){if(version===recipeSearchVersion)showRecipes([],"No se pudo conectar. Puedes probar las recetas de MiCasa o buscar en la web.",input);}
+}
+async function spoonDetails(recipe){
+ const data=await fetchJSON("https://api.spoonacular.com/recipes/"+encodeURIComponent(recipe.id)+"/information?apiKey="+encodeURIComponent(SPOONACULAR_KEY));
+ return {...recipe,ingredients:uniqueIngredients((data.extendedIngredients||[]).map(i=>translateIngredient(i.name||i.originalName||"")))};
+}
 async function searchSpoonacularRecipes(){
-
-  const query = document
-  .getElementById("ingredientInput")
-  .value
-  .trim();
-
-  if(!query){
-    alert("Escribe un ingrediente o plato");
-    return;
-  }
-
+ const input=document.getElementById("ingredientInput").value.trim(), version=++recipeSearchVersion;
+ ++recipePickVersion;
+ if(!input){showRecipes([],"Escribe un ingrediente o plato.");return;}
+ resultsContainer.textContent="Consultando la búsqueda avanzada…";
+ let list=[], offset=0;
+ const page=async()=>{
   try{
-
-    const url = `https://api.spoonacular.com/recipes/complexSearch?query=${query}&number=12&apiKey=${SPOONACULAR_KEY}`;
-
-    const res = await fetch(url);
-    const data = await res.json();
-
-    showSpoonacularRecipes(data.results);
-
-  }catch(err){
-
-    console.error("Error Spoonacular",err);
-
-  }
-
+   const url=new URL("https://api.spoonacular.com/recipes/complexSearch");
+   url.search=new URLSearchParams({query:translateQuery(input),number:"50",offset:String(offset),apiKey:SPOONACULAR_KEY});
+   const data=await fetchJSON(url.href);
+   if(version!==recipeSearchVersion)return;
+   const known=new Set(list.map(r=>r.id));
+   for(const r of data.results||[]){if(!known.has(String(r.id)))list.push({id:String(r.id),name:r.title,source:"Spoonacular",ingredients:[]});}
+   offset+=(data.results||[]).length;
+   const more=offset<(data.totalResults||0)&&(data.results||[]).length>0;
+   showRecipes(list,`${list.length} de ${data.totalResults??list.length} recetas de Spoonacular.`,input,more?async btn=>{btn.disabled=true;await page();}:null);
+  }catch(error){if(version===recipeSearchVersion)showRecipes(list,"La búsqueda avanzada no está disponible (conexión, clave o cuota). Prueba Buscar online.",input);}
+ };
+ await page();
 }
-
-//MOSTRAR RESULTADOS RECETAS AVANZADAS
-
-async function showSpoonacularRecipes(recipes){
-  const container = document.getElementById("recipeResults");
-  container.innerHTML = "";
-
-  if(!recipes || recipes.length === 0){
-    container.innerHTML = "No se encontraron recetas";
-    return;
-  }
-
-  for(const recipe of recipes){
-    const div = document.createElement("div");
-    div.className = "recipe-result";
-
-    div.innerHTML = `
-      <img src="${recipe.image}" style="width:80px;border-radius:8px">
-      <div style="font-weight:600">${await translateText(recipe.title)}</div>
-    `;
-
-    div.addEventListener("click", ()=>{
-      selectedRecipe = { name: recipe.title };
-      showRecipePicker(selectedRecipe);
-    });
-
-    container.appendChild(div);
-  }
-}
-
-document
-.getElementById("searchSpoonacularBtn")
-.addEventListener("click", searchSpoonacularRecipes);
-
+document.getElementById("searchOnlineRecipesBtn").addEventListener("click",searchOnlineRecipes);
+document.getElementById("searchSpoonacularBtn").addEventListener("click",searchSpoonacularRecipes);
+document.getElementById("ingredientInput").addEventListener("keydown",event=>{if(event.key==="Enter"){event.preventDefault();searchOnlineRecipes();}});
 
 //CONSEJOS
 
@@ -1261,6 +789,7 @@ document.getElementById("recipeModal").classList.remove("hidden");
 }
 
 if(e.target.id === "closeRecipeModal"){
+++recipeSearchVersion;++recipePickVersion;
 document.getElementById("recipeModal").classList.add("hidden");
 }
 
@@ -1285,3 +814,5 @@ if (window.currentHouseholdId) {
     console.error("No se pudo cargar el menú del hogar:", error);
   });
 }
+window.micasaRefreshMenu=()=>loadMenuFromFirebase(window.currentHouseholdId).catch(error=>console.warn("No se pudo actualizar el menú",error));
+
