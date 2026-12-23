@@ -41,3 +41,4 @@ export function summarizeWorkDays(days, year, month = null) {
 export function validQuota(value) {
   return Number.isInteger(value) && value >= 0 && value <= 366 ? value : null;
 }
+
