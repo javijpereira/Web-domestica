@@ -123,7 +123,7 @@ function populateWorkMemberSelect(members) {
     cards.innerHTML = members.length ? members.map(member => {
       const name = escapeHTML(member.name || member.displayName || "Miembro");
       const avatar = avatarEmoji[member.avatar] || "👤";
-      return `<button type="button" class="work-member-card" data-work-member="${escapeHTML(member.uid)}"><span class="work-member-avatar">${avatar}</span><span class="work-member-card-name">${name}</span><span class="work-member-card-caption">Ver calendario laboral</span><span class="work-member-card-arrow">→</span></button>`;
+      return `<button type="button" class="work-member-card" data-work-member="${escapeHTML(member.uid)}"><span class="work-member-avatar">${avatar}</span><span class="work-member-card-name">${name}</span><span class="work-member-card-caption"><i class="material-icons" aria-hidden="true">calendar_month</i> Ver calendario</span></button>`;
     }).join("") : '<p class="hub-empty">Aún no hay miembros en este hogar.</p>';
   }
 }
@@ -306,7 +306,7 @@ async function loadWorkNotes(householdId) {
 }
 
 // Carrusel nativo: no se interceptan los gestos táctiles de Safari/iOS.
-const carousels = ["homeTodayEvents","homeWeekEvents"].map(id => ({
+const carousels = ["homeTodayEvents","homeWeekEvents","homeTasks"].map(id => ({
   id, list:$(id), controls:document.querySelector(`[data-carousel-controls="${id}"]`),
   hash:null, frame:0
 }));
@@ -347,6 +347,7 @@ for(const carousel of carousels){
   });
   list.addEventListener("click", event => {
     const button=event.target.closest("[data-dashboard-event-id]");
+    if(event.target.closest("[data-dashboard-task]")) window.micasaNavigateTo?.("tasksSection");
     if(button) window.dispatchEvent(new CustomEvent("micasa:open-event",{detail:{id:button.dataset.dashboardEventId}}));
     if(event.target.closest("[data-retry-events]") && window.currentHouseholdId) startHouseholdEvents(window.currentHouseholdId,{retry:true});
   });
@@ -370,7 +371,7 @@ function paintDashboardEvents(state) {
   weekEnd.setDate(weekEnd.getDate()+(7-(weekEnd.getDay()||7)));
   const end=localDateKey(weekEnd);
   const groups=[state.events.filter(event=>event.date===today),state.events.filter(event=>event.date>today&&event.date<=end)];
-  carousels.forEach((carousel,index)=>{
+  carousels.slice(0,2).forEach((carousel,index)=>{
     const {list}=carousel, events=groups[index];
     const loading=state.status==="loading"||state.status==="idle";
     const hash=JSON.stringify([state.householdId,state.status,events]);
@@ -403,6 +404,12 @@ function subscribeTasks(householdId) {
   stopTasks = onSnapshot(collection(db, "households", householdId, "tasks"), snapshot => {
     if (householdId !== activeHousehold) return;
     const tasks = snapshot.docs.map(d => d.data()).filter(task => !task.completed);
-    target.innerHTML = tasks.length ? tasks.slice(0,5).map(task => `<li>${escapeHTML(task.title || "Tarea pendiente")}</li>`).join("") : '<li class="hub-empty">Todo al día. ¡Buen trabajo!</li>';
-  });
+    const pos=target.scrollLeft;
+    target.setAttribute("aria-busy","false");
+    target.classList.toggle("is-single",tasks.length<=1);
+    target.innerHTML = tasks.length ? tasks.map(task => `<li class="dashboard-event-slide task-slide"><button type="button" class="dashboard-event-open" data-dashboard-task><span class="task-state">Pendiente</span><div class="dashboard-event-description"><strong>${escapeHTML(task.title || "Tarea pendiente")}</strong></div></button></li>`).join("") : '<li class="dashboard-event-empty">Todo al día. ¡Buen trabajo!</li>';
+    target.scrollLeft=pos;
+    requestAnimationFrame(()=>updateCarouselControls(carousels[2]));
+  },()=>{if(householdId===activeHousehold){target.setAttribute("aria-busy","false");target.innerHTML='<li class="dashboard-event-empty">No se han podido cargar las tareas.</li>';updateCarouselControls(carousels[2]);}});
 }
+
