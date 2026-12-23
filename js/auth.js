@@ -1510,7 +1510,7 @@ function loadProducts() {
   document.getElementById("totalPrice").textContent="—";
   const progress=document.getElementById("ticketProgress");
   progress.setAttribute("aria-valuenow","0"); progress.firstElementChild.style.width="0%";
-  let wasComplete=false;
+  let wasComplete=null;
   unsubscribeProducts=onSnapshot(collection(db,"shoppingLists",listId,"products"),snapshot=>{
     if (listId!==currentListId) return;
     const products=snapshot.docs.map(record=>({...record.data(),id:record.id})).sort(compareProducts);
@@ -1543,7 +1543,7 @@ function loadProducts() {
     progress.setAttribute("aria-valuenow",String(percent)); progress.firstElementChild.style.width=percent+"%";
     document.getElementById("totalPrice").textContent=money.format(summary.total);
     const allDone=count>0 && completed===count;
-    if (allDone&&!wasComplete&&!document.getElementById("compraScreen").classList.contains("hidden")) document.getElementById("completedModal").classList.remove("hidden");
+    if (allDone&&wasComplete===false&&!document.getElementById("compraScreen").classList.contains("hidden")) showCompletedToast();
     wasComplete=allDone;
   },error=>{
     if(listId!==currentListId)return;
@@ -1568,7 +1568,18 @@ ticketList.addEventListener("click",async event=>{
   } catch(error) {console.error("Error actualizando producto:",error);alert("No se ha podido actualizar el producto.");}
   finally {button.disabled=false;}
 });
-document.getElementById("closeCompletedModal").addEventListener("click",()=>document.getElementById("completedModal").classList.add("hidden"));
+let completionTimer;
+function hideCompletedToast() {
+  clearTimeout(completionTimer);
+  document.getElementById("completedModal").classList.add("hidden");
+}
+function showCompletedToast() {
+  hideCompletedToast();
+  document.getElementById("completedModal").classList.remove("hidden");
+  completionTimer=setTimeout(hideCompletedToast,2400);
+}
+document.getElementById("closeCompletedModal").addEventListener("click",hideCompletedToast);
+window.addEventListener("micasa:household-cleared",hideCompletedToast);
 
 /* =====================================================
    AÑADIR PRODUCTO
@@ -1675,7 +1686,7 @@ li.innerHTML = `
   <div class="task-label">
     <input type="checkbox" class="task-check" data-id="${task.id}" ${task.completed ? "checked" : ""}>
     <span class="${task.completed ? "task-done" : ""}">
-      ${task.title}
+      ${escapeShoppingText(task.title)}
     </span>
   </div>
 
@@ -1773,6 +1784,18 @@ document.addEventListener("click", (e) => {
   showLogin();
 
 });
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
